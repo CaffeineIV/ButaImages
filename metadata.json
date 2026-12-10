@@ -1,0 +1,8 @@
+{
+  "name": "MedVector Studio",
+  "description": "Pure-code, medically accurate animated SVG illustration studio and AI clinical vector generator with Storyset-inspired live style and layer controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

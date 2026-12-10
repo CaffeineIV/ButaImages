@@ -1,0 +1,98 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-09T04:37:56.478Z",
+  "totalGenerations": 0,
+  "totalAutoRepairs": 0,
+  "lessons": [
+    {
+      "id": "seed-lineless-planes",
+      "recipeId": "amico-bacterium",
+      "category": "color",
+      "rule": "Keep Storyset Amico and Single-Cell Bacterium illustrations 100% lineless — sculpt form with stepped flat planes and layered white (0.22–0.80) / black (0.10–0.55) opacity overlays instead of dark outlines.",
+      "avoid": "Heavy stroke=\"#263238\" or black cartoon outlines on faces, clothing, furniture, or molecules.",
+      "source": "seeded",
+      "confidence": 0.98,
+      "votes": 5,
+      "createdAt": "2026-12-08T00:00:00.000Z"
+    },
+    {
+      "id": "seed-harmonized-gradients",
+      "recipeId": "amico-bacterium",
+      "category": "lighting",
+      "rule": "Harmonize all optical gradients (beams, glass fluid, fluorescence glows, readout bars) directly from the scene palette (#BA68C8, #6666FF, #CCDDFF, #ffa8a7, #f28f8f, #ffffff) so live accent remapping updates gradient stops cleanly.",
+      "avoid": "Clashing neon yellow/orange (#FDE047/#FBBF24) radial fog over lavender/periwinkle clinical scenes.",
+      "source": "seeded",
+      "confidence": 0.96,
+      "votes": 4,
+      "createdAt": "2026-12-08T00:00:00.000Z"
+    },
+    {
+      "id": "seed-amico-character-anatomy",
+      "recipeId": "amico-bacterium",
+      "category": "character",
+      "rule": "Draw characters in graceful 3/4 isometric view matching Fever in Bed proportions (~54×66px head on 500×500): #ffa8a7 skin, #f28f8f triangular nose with opacity=\"0.14\" underside shadow, soft cheek blushes, relaxed arched brows, lush wavy #263238 hair with sideburn, and curved coat folds.",
+      "avoid": "Flat front-facing paper-doll poses, giant round black-outlined glasses, or stiff rectangular coats.",
+      "source": "seeded",
+      "confidence": 0.97,
+      "votes": 5,
+      "createdAt": "2026-12-08T00:00:00.000Z"
+    },
+    {
+      "id": "seed-isometric-z-order",
+      "recipeId": "amico-bacterium",
+      "category": "geometry",
+      "rule": "Respect true 30° isometric z-order: place legs and lower torso behind the workstation, add an overhang contact shadow under tabletops, and layer foreground reaching hands/pipettes AFTER the desk so limbs reach naturally over props.",
+      "avoid": "Drawing arms behind the table where they get clipped by the tabletop surface.",
+      "source": "seeded",
+      "confidence": 0.95,
+      "votes": 4,
+      "createdAt": "2026-12-08T00:00:00.000Z"
+    },
+    {
+      "id": "seed-clipped-bacterium-splits",
+      "recipeId": "amico-bacterium",
+      "category": "geometry",
+      "rule": "Build 45° diagonal two-tone circular bezels and bacterial capsules by clipping the same <circle> or <rect> primitive with a half-plane <clipPath>, and always give clipped animation containers explicit id attributes.",
+      "avoid": "Unclipped rotated <rect> fills sticking out past circular lens bezels or anonymous <g> containers.",
+      "source": "seeded",
+      "confidence": 0.95,
+      "votes": 3,
+      "createdAt": "2026-12-08T00:00:00.000Z"
+    },
+    {
+      "id": "seed-liquid-smooth-curves",
+      "recipeId": "all",
+      "category": "motion",
+      "rule": "Synchronize biological storytelling sequences (pipette dip -> droplet -> binding -> fluorescence bloom -> meter bar) on one shared cycle duration using C1-continuous curves (sine, breathing, pendulum, organic) and 2-tuple [start, end] blink windows.",
+      "avoid": "Jittery uncoordinated loops, harsh linear rebounds, or exaggerated bounce amplitudes.",
+      "source": "seeded",
+      "confidence": 0.94,
+      "votes": 3,
+      "createdAt": "2026-12-08T00:00:00.000Z"
+    }
+  ],
+  "exemplars": [
+    {
+      "id": "ex-antibody-detection-lab-mxfn0e4n",
+      "sceneId": "antibody-detection-lab",
+      "title": "Antibody Detection (ELISA)",
+      "recipeId": "amico-bacterium",
+      "palette": [
+        "#BA68C8",
+        "#FFFFFF",
+        "#000000",
+        "#CCDDFF",
+        "#99BBFF",
+        "#263238",
+        "#6666FF",
+        "#E0E0E0"
+      ],
+      "darkOutlineStrokes": 0,
+      "gradientCount": 8,
+      "nodeCount": 357,
+      "trackCount": 24,
+      "notes": "Promoted from Studio (Storyset Amico Isometric × Single-Cell Bacterium · Rigged).",
+      "createdAt": "2026-12-09T04:37:49.321Z"
+    }
+  ]
+}
