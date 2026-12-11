@@ -55,6 +55,9 @@ export const BakedCatFrameSvg = memo(function BakedCatFrameSvg({
       {frame.coat && <path d={frame.coat} fill={coatFill} fillRule="evenodd" />}
       {frame.belly && <path d={frame.belly} fill={palette.belly} fillRule="evenodd" />}
       {frame.ear && <path d={frame.ear} fill={palette.ear} fillRule="evenodd" />}
+      {frame.prop && (
+        <path d={frame.prop} fill={palette.prop || '#C8704B'} fillRule="evenodd" />
+      )}
     </svg>
   );
 });

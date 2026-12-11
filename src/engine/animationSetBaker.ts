@@ -26,6 +26,8 @@ export interface BakedVectorFrame {
   belly?: string;
   /** Subtle inner-ear accent path */
   ear?: string;
+  /** Optional warm prop interior fill path (e.g., terracotta yarn ball) */
+  prop?: string;
   /** True when mirrored horizontally from raw sheet to maintain continuous flow facing */
   mirrored?: boolean;
 }
@@ -36,6 +38,7 @@ export interface BakedClipPalette {
   belly: string;
   ear: string;
   shadow: string;
+  prop?: string;
 }
 
 export interface BakedClipSourceInfo {
@@ -116,6 +119,8 @@ export interface BakeCellOptions {
   scaleMultiplier?: number;
   /** Horizontal alignment anchor: 'shadow' (default) centers on shadow.cx; 'cell-center' locks body/head position across frames */
   anchorMode?: 'shadow' | 'cell-center';
+  /** Extract warm chromatic props (e.g., terracotta yarn ball) into a dedicated `prop` layer */
+  extractProp?: boolean;
 }
 
 interface Point {
@@ -232,10 +237,52 @@ export function detectBorderedSheetGrid(
       snapped.push(bestDist < step * 0.12 ? best : Math.round(target));
     }
     hLines = snapped;
+  } else if (hLines.length === expectedRows) {
+    // Edge-to-edge sheet with top header rule + (expectedRows - 1) internal horizontal dividers, missing bottom outer edge
+    const step = (hLines[hLines.length - 1] - hLines[0]) / Math.max(1, expectedRows - 1);
+    const inferredBottom = Math.min(height - 1, Math.round(hLines[hLines.length - 1] + step));
+    hLines = [...hLines, inferredBottom];
+  } else if (hLines.length === expectedRows - 1) {
+    // Internal horizontal dividers only (missing both top and bottom outer edges)
+    const step = (hLines[hLines.length - 1] - hLines[0]) / Math.max(1, expectedRows - 2);
+    const inferredTop = Math.max(0, Math.round(hLines[0] - step));
+    const inferredBottom = Math.min(height - 1, Math.round(hLines[hLines.length - 1] + step));
+    hLines = [inferredTop, ...hLines, inferredBottom];
   } else {
-    // Fallback: assume standard 14% title header + 2% bottom margin
-    const top = Math.round(height * 0.14);
-    const bottom = Math.round(height * 0.975);
+    // Borderless sheet fallback: locate header end by scanning blank gap after top title text
+    let headerEnd = Math.round(height * 0.11);
+    const rowDark = new Float32Array(height);
+    for (let y = 0; y < height; y++) {
+      let nw = 0;
+      const rowOff = y * width;
+      for (let x = marginX; x < width - marginX; x++) {
+        const off = (rowOff + x) * 4;
+        if (luminance(rgba[off], rgba[off + 1], rgba[off + 2]) < 225) nw++;
+      }
+      rowDark[y] = nw / scanW;
+    }
+    // Find first clear white band after title block (between 5% and 20% height)
+    let sawTitle = false;
+    for (let y = Math.round(height * 0.02); y < Math.round(height * 0.2); y++) {
+      if (rowDark[y] > 0.015) sawTitle = true;
+      else if (sawTitle && rowDark[y] < 0.002) {
+        headerEnd = y;
+        // Skip forward until content of row 0 starts or cap at +3%
+        const maxScan = Math.min(height - 1, y + Math.round(height * 0.035));
+        while (headerEnd < maxScan && rowDark[headerEnd] < 0.002) headerEnd++;
+        headerEnd = Math.max(y, headerEnd - Math.round(height * 0.008));
+        break;
+      }
+    }
+    let contentBottom = Math.round(height * 0.985);
+    for (let y = height - 1; y > headerEnd; y--) {
+      if (rowDark[y] > 0.008) {
+        contentBottom = Math.min(height - 1, y + Math.round(height * 0.012));
+        break;
+      }
+    }
+    const top = headerEnd;
+    const bottom = contentBottom;
     hLines = Array.from({ length: expectedRows + 1 }, (_, r) =>
       Math.round(top + (r * (bottom - top)) / expectedRows),
     );
@@ -246,7 +293,7 @@ export function detectBorderedSheetGrid(
   const y1 = hLines[hLines.length - 1];
   const padY = Math.max(6, Math.round((y1 - y0) * 0.02));
   const scanH = Math.max(1, y1 - y0 - padY * 2);
-  const rawVLines: number[] = [];
+  const colCoverage = new Float32Array(width);
   for (let x = 0; x < width; x++) {
     let nonWhite = 0;
     for (let y = y0 + padY; y < y1 - padY; y++) {
@@ -254,12 +301,34 @@ export function detectBorderedSheetGrid(
       const lum = luminance(rgba[off], rgba[off + 1], rgba[off + 2]);
       if (lum < 235) nonWhite++;
     }
-    if (nonWhite / scanH >= 0.82) {
-      rawVLines.push(x);
-    }
+    colCoverage[x] = nonWhite / scanH;
   }
 
-  let vLines = groupContiguous(rawVLines, Math.max(4, Math.round(width * 0.004)));
+  const groupThinLines = (threshold: number, maxThicknessPx: number, maxGap: number): number[] => {
+    const groups: Array<[number, number]> = [];
+    for (let x = 0; x < width; x++) {
+      if (colCoverage[x] < threshold) continue;
+      const prev = groups[groups.length - 1];
+      if (!prev || x > prev[1] + maxGap) {
+        groups.push([x, x]);
+      } else {
+        prev[1] = x;
+      }
+    }
+    return groups
+      .filter(([a, b]) => b - a <= maxThicknessPx)
+      .map(([a, b]) => Math.round((a + b) / 2));
+  };
+
+  const vGap = Math.max(4, Math.round(width * 0.004));
+  const maxVThickness = Math.max(8, Math.round(width * 0.012));
+  let vLines = groupThinLines(0.9, maxVThickness, vGap);
+  if (vLines.length < expectedCols - 1) {
+    vLines = groupThinLines(0.82, maxVThickness, vGap);
+  }
+  if (vLines.length < expectedCols - 1) {
+    vLines = groupThinLines(0.78, maxVThickness * 2, vGap);
+  }
 
   if (vLines.length >= expectedCols + 1) {
     const left = vLines[0];
@@ -280,9 +349,22 @@ export function detectBorderedSheetGrid(
       snapped.push(bestDist < step * 0.12 ? best : Math.round(target));
     }
     vLines = snapped;
+  } else if (vLines.length === expectedCols - 1) {
+    // Edge-to-edge sheet with (expectedCols - 1) internal vertical dividers and no outer left/right borders
+    const step = (vLines[vLines.length - 1] - vLines[0]) / Math.max(1, expectedCols - 2);
+    const inferredLeft = Math.max(0, Math.round(vLines[0] - step));
+    const inferredRight = Math.min(width - 1, Math.round(vLines[vLines.length - 1] + step));
+    vLines = [inferredLeft, ...vLines, inferredRight];
+  } else if (vLines.length === expectedCols) {
+    const step = (vLines[vLines.length - 1] - vLines[0]) / Math.max(1, expectedCols - 1);
+    if (vLines[0] > step * 0.5) {
+      vLines = [Math.max(0, Math.round(vLines[0] - step)), ...vLines];
+    } else {
+      vLines = [...vLines, Math.min(width - 1, Math.round(vLines[vLines.length - 1] + step))];
+    }
   } else {
-    const left = Math.round(width * 0.02);
-    const right = Math.round(width * 0.98);
+    const left = Math.round(width * 0.015);
+    const right = Math.round(width * 0.985);
     vLines = Array.from({ length: expectedCols + 1 }, (_, c) =>
       Math.round(left + (c * (right - left)) / expectedCols),
     );
@@ -294,6 +376,150 @@ export function detectBorderedSheetGrid(
     hLines,
     vLines,
   };
+}
+
+/**
+ * Detects a separated-card sprite sheet grid (e.g., 3 rows × 10 individual bordered boxes
+ * with white gutters between boxes and frame numbers placed outside below each box).
+ * Returns exact inset `GridCellBox[]` for every card in row-major order.
+ */
+export function detectSeparatedCardGrid(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  expectedRows = 3,
+  expectedCols = 10,
+  insetPx = 6,
+): GridCellBox[] {
+  const groupContiguous = (arr: number[], maxGap: number): number[] => {
+    const groups: Array<[number, number]> = [];
+    for (const v of arr) {
+      const prev = groups[groups.length - 1];
+      if (!prev || v > prev[1] + maxGap) groups.push([v, v]);
+      else prev[1] = v;
+    }
+    return groups.map(([a, b]) => Math.round((a + b) / 2));
+  };
+
+  // Horizontal card borders span ~80-90% of width (each card ~8.5% wide × 10 = ~85%)
+  const rawH: number[] = [];
+  for (let y = Math.round(height * 0.14); y < Math.round(height * 0.96); y++) {
+    let nw = 0;
+    const rowOff = y * width;
+    for (let x = 0; x < width; x++) {
+      const off = (rowOff + x) * 4;
+      if (luminance(rgba[off], rgba[off + 1], rgba[off + 2]) < 236) nw++;
+    }
+    if (nw / width >= 0.65) rawH.push(y);
+  }
+  const hEdges = groupContiguous(rawH, Math.max(3, Math.round(height * 0.006)));
+
+  // Pair up [top, bottom] edges for each row of cards
+  const rowBands: Array<[number, number]> = [];
+  if (hEdges.length >= expectedRows * 2) {
+    // Filter out any stray label/noise edges by keeping pairs with realistic card height (~15%..32% of image height)
+    const minCardH = height * 0.12;
+    const maxCardH = height * 0.34;
+    let i = 0;
+    while (i + 1 < hEdges.length && rowBands.length < expectedRows) {
+      const top = hEdges[i];
+      let matched = -1;
+      for (let j = i + 1; j < hEdges.length; j++) {
+        const span = hEdges[j] - top;
+        if (span >= minCardH && span <= maxCardH) {
+          matched = j;
+          break;
+        }
+      }
+      if (matched !== -1) {
+        rowBands.push([top, hEdges[matched]]);
+        i = matched + 1;
+      } else {
+        i++;
+      }
+    }
+  }
+  if (rowBands.length !== expectedRows) {
+    // Clean geometric fallback for standard 3x10 card layout
+    rowBands.length = 0;
+    const topStart = Math.round(height * 0.205);
+    const rowPitch = Math.round(height * 0.255);
+    const cardH = Math.round(height * 0.195);
+    for (let r = 0; r < expectedRows; r++) {
+      rowBands.push([topStart + r * rowPitch, topStart + r * rowPitch + cardH]);
+    }
+  }
+
+  // Scan vertical card edges across ONLY the detected row bands (ignoring white gaps & numbers between rows!)
+  const totalBandH = rowBands.reduce((acc, [a, b]) => acc + Math.max(1, b - a - 8), 0);
+  const rawV: number[] = [];
+  for (let x = 0; x < width; x++) {
+    let nw = 0;
+    for (const [y0, y1] of rowBands) {
+      for (let y = y0 + 4; y < y1 - 4; y++) {
+        const off = (y * width + x) * 4;
+        if (luminance(rgba[off], rgba[off + 1], rgba[off + 2]) < 236) nw++;
+      }
+    }
+    if (nw / Math.max(1, totalBandH) >= 0.72) rawV.push(x);
+  }
+  const vEdges = groupContiguous(rawV, Math.max(2, Math.round(width * 0.003)));
+
+  const colBands: Array<[number, number]> = [];
+  if (vEdges.length >= expectedCols * 2) {
+    const minCardW = width * 0.06;
+    const maxCardW = width * 0.13;
+    let i = 0;
+    while (i + 1 < vEdges.length && colBands.length < expectedCols) {
+      const left = vEdges[i];
+      let matched = -1;
+      for (let j = i + 1; j < vEdges.length; j++) {
+        const span = vEdges[j] - left;
+        if (span >= minCardW && span <= maxCardW) {
+          matched = j;
+          break;
+        }
+      }
+      if (matched !== -1) {
+        colBands.push([left, vEdges[matched]]);
+        i = matched + 1;
+      } else {
+        i++;
+      }
+    }
+  }
+  if (colBands.length !== expectedCols) {
+    colBands.length = 0;
+    const leftStart = Math.round(width * 0.018);
+    const usableW = Math.round(width * 0.964);
+    const pitch = usableW / expectedCols;
+    const cardW = pitch * 0.88;
+    for (let c = 0; c < expectedCols; c++) {
+      const x0 = Math.round(leftStart + c * pitch);
+      colBands.push([x0, Math.round(x0 + cardW)]);
+    }
+  }
+
+  const cells: GridCellBox[] = [];
+  let idx = 0;
+  for (let r = 0; r < rowBands.length; r++) {
+    const y0 = rowBands[r][0] + insetPx;
+    const y1 = rowBands[r][1] - insetPx;
+    for (let c = 0; c < colBands.length; c++) {
+      const x0 = colBands[c][0] + insetPx;
+      const x1 = colBands[c][1] - insetPx;
+      cells.push({
+        index: idx++,
+        row: r,
+        col: c,
+        x: x0,
+        y: y0,
+        width: Math.max(16, x1 - x0),
+        height: Math.max(16, y1 - y0),
+      });
+    }
+  }
+  return cells;
 }
 
 /**
@@ -357,6 +583,7 @@ function clearCornerFrameNumberComponents(
 ): Uint8ClampedArray {
   const out = new Uint8ClampedArray(rgba);
   const labelZoneMaxX = Math.ceil(width * 0.24);
+  const rightZoneMinX = Math.floor(width * 0.76);
   const labelZoneMaxY = Math.ceil(height * 0.30);
 
   const nonBg = new Uint8Array(width * height);
@@ -373,58 +600,64 @@ function clearCornerFrameNumberComponents(
   const visited = new Uint8Array(width * height);
   const queue = new Int32Array(width * height);
 
-  for (let y = 0; y < labelZoneMaxY; y++) {
-    for (let x = 0; x < labelZoneMaxX; x++) {
-      const start = y * width + x;
-      if (!nonBg[start] || visited[start]) continue;
+  const scanCorner = (xStart: number, xEnd: number, isInsideZone: (minX: number, maxX: number, maxY: number) => boolean) => {
+    for (let y = 0; y < labelZoneMaxY; y++) {
+      for (let x = xStart; x < xEnd; x++) {
+        const start = y * width + x;
+        if (!nonBg[start] || visited[start]) continue;
 
-      let head = 0;
-      let tail = 0;
-      visited[start] = 1;
-      queue[tail++] = start;
+        let head = 0;
+        let tail = 0;
+        visited[start] = 1;
+        queue[tail++] = start;
 
-      let minX = x;
-      let maxX = x;
-      let minY = y;
-      let maxY = y;
+        let minX = x;
+        let maxX = x;
+        let minY = y;
+        let maxY = y;
 
-      while (head < tail) {
-        const cur = queue[head++];
-        const cx = cur % width;
-        const cy = (cur - cx) / width;
-        if (cx < minX) minX = cx;
-        if (cx > maxX) maxX = cx;
-        if (cy < minY) minY = cy;
-        if (cy > maxY) maxY = cy;
+        while (head < tail) {
+          const cur = queue[head++];
+          const cx = cur % width;
+          const cy = (cur - cx) / width;
+          if (cx < minX) minX = cx;
+          if (cx > maxX) maxX = cx;
+          if (cy < minY) minY = cy;
+          if (cy > maxY) maxY = cy;
 
-        // 8-connected search so anti-aliased digit strokes stay grouped
-        for (let dy = -1; dy <= 1; dy++) {
-          const ny = cy + dy;
-          if (ny < 0 || ny >= height) continue;
-          for (let dx = -1; dx <= 1; dx++) {
-            const nx = cx + dx;
-            if (nx < 0 || nx >= width) continue;
-            const ni = ny * width + nx;
-            if (nonBg[ni] && !visited[ni]) {
-              visited[ni] = 1;
-              queue[tail++] = ni;
+          // 8-connected search so anti-aliased digit strokes stay grouped
+          for (let dy = -1; dy <= 1; dy++) {
+            const ny = cy + dy;
+            if (ny < 0 || ny >= height) continue;
+            for (let dx = -1; dx <= 1; dx++) {
+              const nx = cx + dx;
+              if (nx < 0 || nx >= width) continue;
+              const ni = ny * width + nx;
+              if (nonBg[ni] && !visited[ni]) {
+                visited[ni] = 1;
+                queue[tail++] = ni;
+              }
             }
           }
         }
-      }
 
-      // If this entire component sits strictly inside the top-left label box (and isn't the cat!), erase it cleanly
-      if (maxX <= labelZoneMaxX && maxY <= labelZoneMaxY && tail < width * height * 0.04) {
-        for (let k = 0; k < tail; k++) {
-          const off = queue[k] * 4;
-          out[off] = bgColor.r;
-          out[off + 1] = bgColor.g;
-          out[off + 2] = bgColor.b;
-          out[off + 3] = 255;
+        // If this entire component sits strictly inside the top corner label box (and isn't the cat!), erase it cleanly
+        if (isInsideZone(minX, maxX, maxY) && tail < width * height * 0.04) {
+          for (let k = 0; k < tail; k++) {
+            const off = queue[k] * 4;
+            out[off] = bgColor.r;
+            out[off + 1] = bgColor.g;
+            out[off + 2] = bgColor.b;
+            out[off + 3] = 255;
+          }
         }
       }
     }
-  }
+  };
+
+  // Strip both top-left ("01".."30") AND top-right frame number labels
+  scanCorner(0, labelZoneMaxX, (_minX, maxX, maxY) => maxX <= labelZoneMaxX && maxY <= labelZoneMaxY);
+  scanCorner(rightZoneMinX, width, (minX, _maxX, maxY) => minX >= rightZoneMinX && maxY <= labelZoneMaxY);
 
   return out;
 }
@@ -1350,6 +1583,7 @@ export function bakeCelCellToVectorFrame(
   const bellyMask = new Uint8Array(width * height);
   const earMask = new Uint8Array(width * height);
   const coatMask = new Uint8Array(width * height);
+  const propMask = options.extractProp ? new Uint8Array(width * height) : null;
 
   const isExteriorAdjacent = (x: number, y: number): boolean => {
     if (x <= 0 || x >= width - 1 || y <= 0 || y >= height - 1) return true;
@@ -1368,6 +1602,12 @@ export function bakeCelCellToVectorFrame(
       const b = rgba[off + 2];
       const lum = luminance(r, g, b);
       const sat = Math.max(r, g, b) - Math.min(r, g, b);
+
+      // Warm chromatic prop (e.g., terracotta yarn ball)
+      if (propMask && r - b >= 28 && r >= 115 && lum >= 78 && lum < 228 && !isExteriorAdjacent(x, y)) {
+        propMask[i] = 1;
+        continue;
+      }
 
       // Belly: bright neutral off-white strictly inside the silhouette (never outer AA crust)
       if (lum >= 186 && sat <= 36 && !isExteriorAdjacent(x, y)) {
@@ -1409,8 +1649,16 @@ export function bakeCelCellToVectorFrame(
     height,
     10,
   );
+  const cleanProp = propMask
+    ? sealInteriorPinholes(
+        removeSmallComponents(morphClose1px(propMask, width, height), width, height, 8),
+        width,
+        height,
+        12,
+      )
+    : null;
 
-  // 7. Trace all 4 vector layers into ultra-compact 1-decimal Cubic Bezier SVG paths
+  // 7. Trace all vector layers into ultra-compact 1-decimal Cubic Bezier SVG paths
   const inkPath = maskToSvgPath(sealedInkMask, width, height, {
     minArea: 10,
     smoothPasses: 3,
@@ -1451,6 +1699,18 @@ export function bakeCelCellToVectorFrame(
     offsetY,
   });
 
+  const propPath = cleanProp
+    ? maskToSvgPath(cleanProp, width, height, {
+        minArea: 6,
+        smoothPasses: 2,
+        epsilon: smoothness * 0.88,
+        scaleX: uniformScale,
+        scaleY: uniformScale,
+        offsetX,
+        offsetY,
+      })
+    : '';
+
   const sh: [number, number, number, number] | undefined = shadow
     ? [
         Math.round((shadow.cx * uniformScale + offsetX) * 10) / 10,
@@ -1468,6 +1728,7 @@ export function bakeCelCellToVectorFrame(
   if (sh) frame.sh = sh;
   if (bellyPath) frame.belly = bellyPath;
   if (earPath) frame.ear = earPath;
+  if (propPath) frame.prop = propPath;
   if (options.mirrorX) frame.mirrored = true;
   return frame;
 }
@@ -1543,6 +1804,7 @@ export function buildStandaloneBakedClipSvg(
       if (f.coat) parts.push(`      <path d="${f.coat}" fill="${coatHex}" fill-rule="evenodd"/>`);
       if (f.belly) parts.push(`      <path d="${f.belly}" fill="${clip.palette.belly}" fill-rule="evenodd"/>`);
       if (f.ear) parts.push(`      <path d="${f.ear}" fill="${clip.palette.ear}" fill-rule="evenodd"/>`);
+      if (f.prop) parts.push(`      <path d="${f.prop}" fill="${clip.palette.prop || '#C8704B'}" fill-rule="evenodd"/>`);
       return `    <g class="${safeId}-f${idx}">\n${parts.join('\n')}\n    </g>`;
     })
     .join('\n');
@@ -1588,6 +1850,7 @@ export function renderBakedFrameToSvgString(
   if (f.coat) parts.push(`  <path id="primary-body" d="${f.coat}" fill="${coatHex}" fill-rule="evenodd"/>`);
   if (f.belly) parts.push(`  <path id="chest-belly" d="${f.belly}" fill="${clip.palette.belly}" fill-rule="evenodd"/>`);
   if (f.ear) parts.push(`  <path id="inner-ear" d="${f.ear}" fill="${clip.palette.ear}" fill-rule="evenodd"/>`);
+  if (f.prop) parts.push(`  <path id="accent-prop" d="${f.prop}" fill="${clip.palette.prop || '#C8704B'}" fill-rule="evenodd"/>`);
 
   const inner = parts.join('\n');
   const wrapped = options?.flipX

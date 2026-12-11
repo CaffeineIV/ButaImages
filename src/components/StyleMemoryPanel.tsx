@@ -7,7 +7,7 @@ import {
   Plus,
   ThumbsUp,
   X,
-} from 'lucide-react';
+} from './icons';
 import type { GenerationVisualStyleId } from '../data/externalReferences';
 import type { StyleMemorySnapshot } from '../engine/styleLearning';
 import type { MedicalScene, StudioConfig } from '../types/medicalSvg';

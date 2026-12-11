@@ -46,6 +46,7 @@ import {
   recordGenerationMetrics,
   upvoteLesson,
 } from './server/styleMemoryStore';
+import { createCompressionMiddleware } from './server/compression';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -294,7 +295,14 @@ const VALID_LESSON_CATEGORIES = new Set<LessonCategory>([
 
 async function startServer() {
   const app = express();
+  app.use(createCompressionMiddleware());
   app.use(express.json({ limit: '25mb' }));
+
+  // Cache static JSON/vector assets under /assets/ to speed up repeat loads
+  app.use('/assets', (_req, res, next) => {
+    res.setHeader('Cache-Control', isProd ? 'public, max-age=31536000, immutable' : 'public, max-age=3600');
+    next();
+  });
 
   app.get('/api/health', (_req, res) => {
     const memory = loadStyleMemory();
@@ -1188,10 +1196,22 @@ Additional notes: ${typeof motionNotes === 'string' && motionNotes.trim() ? moti
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        etag: true,
+        setHeaders(res, filePath) {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      }),
+    );
     app.get('*', (_req, res) => {
       const indexHtml = path.join(distDir, 'index.html');
       if (fs.existsSync(indexHtml)) {
+        res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(indexHtml);
       } else {
         res.status(404).send('Build output not found.');

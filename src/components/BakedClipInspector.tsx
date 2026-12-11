@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Code2,
@@ -9,17 +9,14 @@ import {
   Pause,
   Play,
   Wand2,
-} from 'lucide-react';
-import {
-  buildStandaloneBakedClipSvg,
-  renderBakedFrameToSvgString,
-  type BakedAnimationClip,
-} from '../engine/animationSetBaker';
+} from './icons';
+import type { BakedAnimationClip } from '../engine/animationSetBaker';
 import {
   getEnabledFrames,
   type ClipPlaybackTuning,
 } from '../engine/runningMascotEngine';
-import { computeClipByteSize } from '../data/mascotSets/runningSet';
+import { computeClipByteSize } from '../data/mascotSets/catalog';
+import { exportClipAsPixiAtlas } from '../engine/spriteAtlasEngine';
 import { BakedCatFrameSvg } from './BakedCatFrameSvg';
 
 const COAT_SWATCHES: Array<{ label: string; hex: string | null; preview: string }> = [
@@ -67,6 +64,24 @@ const InspectorPreviewPlayer = memo(function InspectorPreviewPlayer({
   canDisableSelected: boolean;
 }) {
   const [playSlot, setPlaySlot] = useState(0);
+  const [isInViewport, setIsInViewport] = useState(false);
+  const previewContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = previewContainerRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setIsInViewport(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setIsInViewport(entries.some((entry) => entry.isIntersecting));
+      },
+      { rootMargin: '0px', threshold: 0.05 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const playableIndices = useMemo(() => {
     const [startIdx, endIdx] =
@@ -87,13 +102,13 @@ const InspectorPreviewPlayer = memo(function InspectorPreviewPlayer({
   }, [clip.id, playableIndices.length]);
 
   useEffect(() => {
-    if (!isLooping || playableIndices.length <= 1) return;
+    if (!isLooping || !isInViewport || playableIndices.length <= 1) return;
     const msPerFrame = Math.max(12, Math.round(1000 / Math.max(1, effectiveFps)));
     const id = window.setInterval(() => {
       setPlaySlot((prev) => (prev + 1) % playableIndices.length);
     }, msPerFrame);
     return () => window.clearInterval(id);
-  }, [isLooping, playableIndices.length, effectiveFps]);
+  }, [isLooping, isInViewport, playableIndices.length, effectiveFps]);
 
   const shownIdx = isLooping
     ? (playableIndices[playSlot % playableIndices.length] ?? 0)
@@ -104,6 +119,7 @@ const InspectorPreviewPlayer = memo(function InspectorPreviewPlayer({
   return (
     <>
       <div
+        ref={previewContainerRef}
         data-testid="baked-svg-inspector-preview"
         data-facing={exportFacing}
         className="relative aspect-[16/9] rounded-xl border border-slate-200 bg-[radial-gradient(#e2e8f0_1px,transparent_1px)] [background-size:14px_14px] bg-white flex items-center justify-center p-6 overflow-hidden [contain:layout_paint]"
@@ -201,7 +217,7 @@ const BakedContactSheetGrid = memo(function BakedContactSheetGrid({
   return (
     <div
       data-testid="baked-contact-sheet-grid"
-      className={`grid ${gridColsClass} gap-1.5 [contain:layout_paint]`}
+      className={`grid ${gridColsClass} gap-1.5 [contain:layout_paint] [content-visibility:auto] [contain-intrinsic-size:auto_260px]`}
     >
       {clip.frames.map((frame, idx) => {
         const isCurrent = !isLooping && idx === selectedFrameIdx;
@@ -370,7 +386,8 @@ export function BakedClipInspector({
 
   const exportSpeedMultiplier = (baseFps / Math.max(1, clip.fps)) * tuning.speedMultiplier;
 
-  const handleExportAnimatedSvg = () => {
+  const handleExportAnimatedSvg = async () => {
+    const { buildStandaloneBakedClipSvg } = await import('../engine/animationSetBaker');
     const svg = buildStandaloneBakedClipSvg(clip, {
       coatColor,
       hideShadow,
@@ -387,6 +404,7 @@ export function BakedClipInspector({
   };
 
   const handleCopySvg = async () => {
+    const { buildStandaloneBakedClipSvg } = await import('../engine/animationSetBaker');
     const svg = buildStandaloneBakedClipSvg(clip, {
       coatColor,
       hideShadow,
@@ -405,13 +423,33 @@ export function BakedClipInspector({
     }
   };
 
-  const handleSendToStudio = () => {
+  const handleSendToStudio = async () => {
+    const { renderBakedFrameToSvgString } = await import('../engine/animationSetBaker');
     const svgMarkup = renderBakedFrameToSvgString(clip, selectedFrameIdx, {
       coatColor,
       hideShadow,
       flipX: exportFacing === 'left',
     });
     onOpenFrameInStudio(clip, selectedFrameIdx, svgMarkup);
+  };
+
+  const handleExportPixiAtlas = () => {
+    const bundle = exportClipAsPixiAtlas(clip, {
+      coatColor,
+      hideShadow,
+      dpr: 2,
+    });
+    onDownloadFile(bundle.jsonFilename, bundle.jsonString, 'application/json;charset=utf-8');
+    // Trigger PNG sprite sheet download right alongside the PixiJS JSON Hash manifest
+    const a = document.createElement('a');
+    a.href = bundle.pngDataUrl;
+    a.download = bundle.pngFilename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    onShowToast(
+      `Exported PixiJS Atlas (${bundle.layout.atlasWidthPx}×${bundle.layout.atlasHeightPx}px · ${clip.frames.length}f)`,
+    );
   };
 
   const hasDisabled = tuning.disabledFrames.length > 0;
@@ -686,14 +724,25 @@ export function BakedClipInspector({
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={onExportReactPack}
-            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
-          >
-            <Code2 className="w-3.5 h-3.5" />
-            Export Locomotion Pack (.tsx)
-          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={handleExportPixiAtlas}
+              data-testid="inspector-export-pixi-atlas"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              PixiJS Atlas
+            </button>
+            <button
+              type="button"
+              onClick={onExportReactPack}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+            >
+              <Code2 className="w-3.5 h-3.5" />
+              Pack (.tsx)
+            </button>
+          </div>
         </div>
       </div>
     </section>

@@ -172,17 +172,17 @@ export const DEFAULT_CLIP_TUNING: Readonly<Record<string, ClipPlaybackTuning>> =
     baseFps: 30,
   },
   'cat-walking-to-idle': {
-    disabledFrames: [...EVEN_INTERIOR_30F],
+    disabledFrames: [20, 22, 24, 26, 28],
     speedMultiplier: 1,
     baseFps: 30,
   },
   'cat-running-to-idle': {
-    disabledFrames: [...EVEN_INTERIOR_30F],
+    disabledFrames: [22, 24, 26, 28],
     speedMultiplier: 1,
     baseFps: 32,
   },
   'cat-landing': {
-    disabledFrames: [...EVEN_INTERIOR_30F],
+    disabledFrames: [20, 22, 24, 26, 28],
     speedMultiplier: 1,
     baseFps: 34,
   },

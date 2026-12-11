@@ -15,7 +15,7 @@ import {
   Sparkles,
   Trash2,
   X,
-} from 'lucide-react';
+} from './icons';
 import type { PlayMode } from '../engine/types';
 import type {
   BackgroundMode,

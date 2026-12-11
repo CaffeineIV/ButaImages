@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Check, Code2, Compass, Download, Pause, Play, Search, Sparkles, Wand2 } from 'lucide-react';
+import { Check, Code2, Compass, Download, Pause, Play, Search, Sparkles, Wand2 } from './icons';
 import type {
   MedicalScene,
   StudioConfig,
@@ -250,7 +250,7 @@ export function GalleryView({
             return (
               <article
                 key={scene.id}
-                className="group bg-white border border-slate-200 rounded-xl overflow-hidden hover:border-slate-300 transition-colors flex flex-col"
+                className="group bg-white border border-slate-200 rounded-xl overflow-hidden hover:border-slate-300 transition-colors flex flex-col [content-visibility:auto] [contain-intrinsic-size:auto_320px]"
               >
                 <div className="relative bg-white aspect-[4/3] overflow-hidden border-b border-slate-100">
                   <button

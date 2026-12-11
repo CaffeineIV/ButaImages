@@ -13,7 +13,7 @@ import {
   Sparkles,
   Upload,
   X,
-} from 'lucide-react';
+} from './icons';
 import type { MedicalScene } from '../types/medicalSvg';
 import {
   parseUploadedReferenceFile,

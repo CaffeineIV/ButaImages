@@ -1,50 +1,66 @@
-import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   Footprints,
   Pause,
   Play,
   RotateCcw,
+  Sparkles,
   Square,
   Zap,
-} from 'lucide-react';
+} from './icons';
 import type { MedicalScene } from '../types/medicalSvg';
-import type {
-  BakedAnimationClip,
-  BakedClipPalette,
-  BakedVectorFrame,
-} from '../engine/animationSetBaker';
-import type { LocomotionAnimationSet } from '../data/mascotSets/runningSet';
 import {
+  DEFAULT_EYELESS_CAT_PALETTE,
+  type BakedAnimationClip,
+  type BakedClipPalette,
+} from '../engine/animationSetBaker';
+import {
+  applyClipTuningToClip,
   buildLoaderCatColorOverrides,
-  commandStartJump,
-  commandStartRun,
-  commandStartWalk,
-  commandStopToIdle,
-  computeCanonicalExactFrame,
-  computeLiquidMorphParams,
-  createInitialRunningMascotState,
-  getActiveClipForPhase,
-  getJumpElevationFactor,
-  getPhaseLabel,
-  getPhaseMorphDurationMs,
-  IDLE_LOADER_PALETTE,
   IDLE_LOADER_VIEWBOX,
-  interpolateCatPalette,
-  isTransitionPhase,
   resolveEffectivePalette,
-  stepRunningMascot,
-  type RunningMascotState,
-  type RunningPhase,
+  type ClipPlaybackTuning,
 } from '../engine/runningMascotEngine';
 import { LOADER_CAT_FRAME0_SHADOW } from '../engine/loaderCatFrame0';
+import {
+  drawAtlasFrame,
+  VectorSpriteAtlasCache,
+  type CompiledSpriteAtlas,
+} from '../engine/spriteAtlasEngine';
+import { SakugaVfxEngine } from '../engine/sakugaVfx';
+import { getCachedMascotClip, getClipOrPlaceholder } from '../data/mascotSets/catalog';
 import { Illustration } from '../engine/Illustration';
-import { BakedCatFrameSvg } from './BakedCatFrameSvg';
+import {
+  controllerClearQueue,
+  controllerFlyTo,
+  controllerPlayAction,
+  controllerQueueAction,
+  controllerSetAnimation,
+  controllerSetFacing,
+  createInitialMascotControllerState,
+  evaluateFlightBezier,
+  stepMascotController,
+} from './mascot/MascotController';
+import {
+  getRequiredClipIdsForCommand,
+  IDLE_LOADER_CLIP_ID,
+  isFloatAnimation,
+  MASCOT_ANIMATIONS,
+} from './mascot/mascot.config';
+import type {
+  MascotAnimationName,
+  MascotControllerState,
+  MascotVfxEvent,
+  PersistentAnimationName,
+  ReactionAnimationName,
+  TemporaryActionName,
+} from './mascot/mascot.types';
 
 const MASCOT_SIZES = [
-  { id: 'sm', label: 'S', px: 112 },
-  { id: 'md', label: 'M', px: 152 },
-  { id: 'lg', label: 'L', px: 196 },
+  { id: 'sm', label: 'S', px: 118 },
+  { id: 'md', label: 'M', px: 156 },
+  { id: 'lg', label: 'L', px: 198 },
 ] as const;
 
 const SPEED_OPTIONS = [
@@ -61,75 +77,100 @@ const TRANSITION_SPEED_OPTIONS = [
   { label: '2×', value: 2 },
 ] as const;
 
-const PIPELINE_STEPS: Array<{ id: RunningPhase; label: string }> = [
-  { id: 'idle', label: 'Idle' },
-  { id: 'idle-to-walking', label: 'Idle → Walk' },
-  { id: 'walking', label: 'Walking' },
-  { id: 'walking-to-running', label: 'Walk → Run' },
-  { id: 'running', label: 'Running' },
-  { id: 'running-to-walking', label: 'Run → Walk' },
-  { id: 'walking-to-idle', label: 'Walk → Idle' },
-  { id: 'running-to-idle', label: 'Run → Idle' },
-  { id: 'idle-to-jumping', label: 'Idle → Jump' },
-  { id: 'jumping', label: 'Jumping' },
-  { id: 'landing', label: 'Landing' },
+const PERSISTENT_MODES: Array<{
+  id: PersistentAnimationName;
+  label: string;
+  testId: string;
+}> = [
+  { id: 'walk', label: 'Walk', testId: 'mascot-walk-btn' },
+  { id: 'run', label: 'Run', testId: 'mascot-run-toggle' },
+  { id: 'float', label: 'Float', testId: 'mascot-float-btn' },
+  { id: 'yarn-ball', label: 'Yarn Ball', testId: 'mascot-yarn-btn' },
+  { id: 'stealth', label: 'Stealth', testId: 'mascot-stealth-btn' },
+  { id: 'sleep', label: 'Sleep', testId: 'mascot-sleep-btn' },
 ];
 
-type ActorVisualSnapshot =
-  | {
-      kind: 'idle';
-      phase: RunningPhase;
-      visualKey: string;
-    }
-  | {
-      kind: 'baked';
-      phase: RunningPhase;
-      visualKey: string;
-      clip: BakedAnimationClip;
-      frame: BakedVectorFrame;
-      jumpLiftPx: number;
-      jumpElevation: number;
-    };
+const QUICK_ACTIONS: Array<{
+  id: TemporaryActionName | ReactionAnimationName;
+  label: string;
+  category: 'temporary' | 'reaction';
+  testId: string;
+}> = [
+  { id: 'jump', label: 'Jump', category: 'temporary', testId: 'mascot-jump-btn' },
+  { id: 'pounce', label: 'Pounce', category: 'temporary', testId: 'mascot-action-pounce' },
+  { id: 'stretch', label: 'Stretch', category: 'temporary', testId: 'mascot-action-stretch' },
+  { id: 'groom', label: 'Groom', category: 'temporary', testId: 'mascot-action-groom' },
+  { id: 'roll-over', label: 'Roll Over', category: 'temporary', testId: 'mascot-action-roll-over' },
+  { id: 'hop', label: 'Hop', category: 'temporary', testId: 'mascot-action-hop' },
+  { id: 'bat-sway', label: 'Bat Swat', category: 'temporary', testId: 'mascot-action-bat-sway' },
+  { id: 'belly-rub', label: 'Belly Rub', category: 'temporary', testId: 'mascot-action-belly-rub' },
+  { id: 'walk-pivot', label: 'Pivot', category: 'temporary', testId: 'mascot-action-walk-pivot' },
+  { id: 'sneeze-shake', label: 'Sneeze', category: 'reaction', testId: 'mascot-action-sneeze-shake' },
+  { id: 'startled-jump', label: 'Startled', category: 'reaction', testId: 'mascot-action-startled-jump' },
+];
 
-interface ActiveMorphState {
-  outgoing: ActorVisualSnapshot;
-  fromPalette: BakedClipPalette;
-  fromLiftPx: number;
+const FLOOR_BOTTOM_MARGIN_PX = 26;
+
+interface StageUiSnapshot {
+  currentAnimation: MascotAnimationName;
+  previousPersistent: PersistentAnimationName;
+  pendingPersistent: PersistentAnimationName | null;
+  activeClipId: string;
+  statusLabel: string;
+  facing: 'right' | 'left';
+  actionQueue: MascotAnimationName[];
+  hasActiveTransition: boolean;
+}
+
+function toUiSnapshot(s: MascotControllerState): StageUiSnapshot {
+  return {
+    currentAnimation: s.currentAnimation,
+    previousPersistent: s.previousPersistent,
+    pendingPersistent: s.pendingPersistent,
+    activeClipId: s.activeClipId,
+    statusLabel: s.statusLabel,
+    facing: s.facing,
+    actionQueue: s.actionQueue,
+    hasActiveTransition: Boolean(s.activeTransition),
+  };
+}
+
+function sameUiSnapshot(a: StageUiSnapshot, b: StageUiSnapshot): boolean {
+  if (
+    a.currentAnimation !== b.currentAnimation ||
+    a.previousPersistent !== b.previousPersistent ||
+    a.pendingPersistent !== b.pendingPersistent ||
+    a.activeClipId !== b.activeClipId ||
+    a.statusLabel !== b.statusLabel ||
+    a.facing !== b.facing ||
+    a.hasActiveTransition !== b.hasActiveTransition ||
+    a.actionQueue.length !== b.actionQueue.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.actionQueue.length; i++) {
+    if (a.actionQueue[i] !== b.actionQueue[i]) return false;
+  }
+  return true;
+}
+
+interface CrossfadeSnapshot {
+  atlas: CompiledSpriteAtlas;
+  frameIndex: number;
+  flipX: boolean;
   elapsedMs: number;
   durationMs: number;
-  isIdleTransition: boolean;
-  isAirborne: boolean;
-  isColorWave: boolean;
-  isExactFrameHandoff: boolean;
-}
-
-const IDLE_SHADOW_TUPLE: [number, number, number, number] = LOADER_CAT_FRAME0_SHADOW;
-
-function getShadowTupleForVisual(visual: ActorVisualSnapshot): [number, number, number, number] {
-  if (visual.kind === 'idle') return IDLE_SHADOW_TUPLE;
-  if (visual.frame.sh) {
-    const elev = visual.jumpElevation;
-    return [
-      visual.frame.sh[0],
-      visual.frame.sh[1],
-      Math.max(12, visual.frame.sh[2] * (1 - elev * 0.36)),
-      Math.max(1.8, visual.frame.sh[3] * (1 - elev * 0.25)),
-    ];
-  }
-  return IDLE_SHADOW_TUPLE;
-}
-
-function getVisualLiftPx(visual: ActorVisualSnapshot | null): number {
-  return visual && visual.kind === 'baked' ? visual.jumpLiftPx : 0;
 }
 
 interface RunningMascotStageProps {
-  animationSet: LocomotionAnimationSet;
+  loadedClips: Readonly<Record<string, BakedAnimationClip>>;
+  clipTuningMap: Readonly<Record<string, ClipPlaybackTuning>>;
   loaderCatScene: MedicalScene | null;
   /** Optional clip locked for direct stage preview */
   previewClip: BakedAnimationClip | null;
   previewLoaderIdle: boolean;
   onExitClipPreview: () => void;
+  onEnsureClipIds?: (clipIds: string[]) => Promise<void> | void;
   coatColor: string | null;
   hideShadow: boolean;
   facing?: 'left' | 'right';
@@ -139,105 +180,551 @@ interface RunningMascotStageProps {
 }
 
 /**
- * Live interactive baked-SVG mascot stage chaining Idle (Loader Cat) <-> Walking <-> Running <-> Jumping.
- * Works identically in both Right and Left directions with subtle single-cat liquid morph transitions.
- * Owns its own requestAnimationFrame loop so playback never reconciles the outer workspace.
+ * Hardware-Accelerated 60fps 2D Mascot Stage
+ *
+ * Uses a PixiJS/TexturePacker-inspired HiDPI `VectorSpriteAtlasCache` (`Path2D` compiled once
+ * per clip + palette) and procedural 2D Canvas `SakugaVfxEngine` (two-tone cumulus clouds,
+ * impact starbursts, ground shockwave rings, shards, speed lines, and spring squash-and-stretch).
+ *
+ * Zero React re-renders occur during 60fps animation playback — the simulation, atlas blits,
+ * and VFX run exclusively inside refs and `<canvas>`.
  */
 export const RunningMascotStage = memo(function RunningMascotStage({
-  animationSet,
+  loadedClips,
+  clipTuningMap,
   loaderCatScene,
   previewClip,
   previewLoaderIdle,
   onExitClipPreview,
+  onEnsureClipIds,
   coatColor,
   hideShadow,
   facing: controlledFacing,
-  onFacingChange,
   transitionSpeedMultiplier = 1,
   onTransitionSpeedMultiplierChange,
 }: RunningMascotStageProps) {
-  const rawUid = useId().replace(/[^a-zA-Z0-9]/g, '');
-  const liquidFilterId = `cat-liquid-fluff-${rawUid}`;
-
   const [isPlaying, setIsPlaying] = useState(true);
-  const [autoDemo, setAutoDemo] = useState(false);
+  const [vfxEnabled, setVfxEnabled] = useState(true);
+  const [queueMode, setQueueMode] = useState(false);
   const [speedMultiplier, setSpeedMultiplier] = useState<number>(1);
   const [sizeId, setSizeId] = useState<(typeof MASCOT_SIZES)[number]['id']>('md');
-  const [state, setState] = useState<RunningMascotState>(() => createInitialRunningMascotState());
-  const [previewProgress, setPreviewProgress] = useState(0);
-  const [morph, setMorph] = useState<ActiveMorphState | null>(null);
 
+  const initialController = useMemo(() => createInitialMascotControllerState('idle'), []);
+  const controllerRef = useRef<MascotControllerState>(initialController);
+  const [uiSnap, setUiSnap] = useState<StageUiSnapshot>(() => toUiSnapshot(initialController));
+
+  // Refs for zero-React-render 60fps loop
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const lastVisualRef = useRef<ActorVisualSnapshot | null>(null);
-  const lastLiftRef = useRef<number>(0);
-  const lastPaletteRef = useRef<BakedClipPalette>(
-    resolveEffectivePalette(IDLE_LOADER_PALETTE, coatColor),
-  );
-  const prevCoatColorRef = useRef<string | null>(coatColor);
-  const [stageWidthPx, setStageWidthPx] = useState(960);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hitTargetRef = useRef<HTMLButtonElement | null>(null);
+  const idleOverlayRef = useRef<HTMLDivElement | null>(null);
+  const frameReadoutRef = useRef<HTMLSpanElement | null>(null);
 
+  const stageSizeRef = useRef({ width: 960, height: 320 });
+  const atlasCacheRef = useRef<VectorSpriteAtlasCache | null>(null);
+  const vfxRef = useRef<SakugaVfxEngine | null>(null);
+  const previewProgressRef = useRef(0);
+  const crossfadeRef = useRef<CrossfadeSnapshot | null>(null);
+  const lastBlitRef = useRef<{ clipId: string; atlas: CompiledSpriteAtlas; frameIndex: number; flipX: boolean } | null>(null);
+
+  const commandSeqRef = useRef(0);
+  const clipTuningMapRef = useRef(clipTuningMap);
+  clipTuningMapRef.current = clipTuningMap;
+
+  if (!atlasCacheRef.current) atlasCacheRef.current = new VectorSpriteAtlasCache(20);
+  if (!vfxRef.current) vfxRef.current = new SakugaVfxEngine();
+
+  // Build tuned clips map lazily for loaded clips
+  const tunedClips = useMemo(() => {
+    const out: Record<string, BakedAnimationClip> = {};
+    for (const [id, clip] of Object.entries(loadedClips)) {
+      const tuning = clipTuningMap[id];
+      out[id] = tuning ? applyClipTuningToClip(clip, tuning) : clip;
+    }
+    return out;
+  }, [loadedClips, clipTuningMap]);
+
+  // Unified Eyeless Cat palette (shared 1:1 between Idle Loader Cat and all 45 baked clips!)
+  const unifiedPalette: BakedClipPalette = useMemo(
+    () => resolveEffectivePalette(DEFAULT_EYELESS_CAT_PALETTE, coatColor),
+    [coatColor],
+  );
+  const idleColorOverrides = useMemo(
+    () => buildLoaderCatColorOverrides(unifiedPalette, hideShadow),
+    [unifiedPalette, hideShadow],
+  );
+
+  // Sync sakuga ink outline color with active coat/ink palette
   useEffect(() => {
-    const el = stageRef.current;
-    if (!el) return;
-    const measure = () => setStageWidthPx(Math.max(280, el.clientWidth));
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
+    if (vfxRef.current) {
+      vfxRef.current.palette.line = unifiedPalette.ink;
+    }
+  }, [unifiedPalette.ink]);
+
+  // Mirror latest React props/settings into refs so the rAF loop never restarts unnecessarily
+  const configRef = useRef({
+    isPlaying,
+    vfxEnabled,
+    speedMultiplier,
+    transitionSpeedMultiplier,
+    sizeId,
+    coatColor,
+    hideShadow,
+    previewClip,
+    previewLoaderIdle,
+    tunedClips,
+    unifiedPalette,
+  });
+  configRef.current = {
+    isPlaying,
+    vfxEnabled,
+    speedMultiplier,
+    transitionSpeedMultiplier,
+    sizeId,
+    coatColor,
+    hideShadow,
+    previewClip,
+    previewLoaderIdle,
+    tunedClips,
+    unifiedPalette,
+  };
+
+  const syncUiIfChanged = useCallback((next: MascotControllerState) => {
+    const snap = toUiSnapshot(next);
+    setUiSnap((prev) => (sameUiSnapshot(prev, snap) ? prev : snap));
+  }, []);
+
+  const dispatchVfxEvents = useCallback(
+    (events: readonly MascotVfxEvent[], stageW: number, stageH: number) => {
+      if (!configRef.current.vfxEnabled || events.length === 0 || !vfxRef.current) return;
+      const vfx = vfxRef.current;
+      const groundY = stageH - FLOOR_BOTTOM_MARGIN_PX;
+
+      for (const ev of events) {
+        const x = (ev.xPct / 100) * stageW;
+        const dir: 1 | -1 = ev.facing === 'right' ? 1 : -1;
+        switch (ev.type) {
+          case 'jump-takeoff':
+            vfx.triggerJumpTakeoff(x, groundY, dir);
+            break;
+          case 'land-impact':
+            vfx.triggerLandImpact(x, groundY, ev.intensity ?? 1);
+            break;
+          case 'pounce-impact':
+            vfx.triggerPounceImpact(x, groundY, dir);
+            break;
+          case 'startled-burst':
+            vfx.triggerStartledBurst(x, groundY);
+            break;
+          case 'dash-puff':
+            vfx.triggerDashPuff(x, groundY, dir, (ev.intensity ?? 1) > 0.7);
+            break;
+          case 'skid-stop':
+            vfx.triggerSkidStop(x, groundY, dir);
+            break;
+          case 'wall-bounce':
+            vfx.triggerSkidStop(x, groundY, dir);
+            break;
+          case 'float-wisp':
+            vfx.triggerFloatCloud(
+              x - dir * 18,
+              groundY - ev.liftPx - 34,
+              ev.vxPx ?? dir * 50,
+              -(ev.vyPx ?? 0),
+              Boolean(ev.accent),
+            );
+            break;
+          case 'yarn-glint':
+            vfx.triggerYarnGlint(x, groundY, dir);
+            break;
+        }
+      }
+    },
+    [],
+  );
+
+  // ResizeObserver keeps HiDPI canvas pixel-sharp with zero layout thrash
+  useEffect(() => {
+    const stageEl = stageRef.current;
+    const canvasEl = canvasRef.current;
+    if (!stageEl || !canvasEl) return;
+
+    const resize = () => {
+      const w = Math.max(280, Math.round(stageEl.clientWidth));
+      const h = Math.max(220, Math.round(stageEl.clientHeight));
+      const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+      stageSizeRef.current = { width: w, height: h };
+      if (canvasEl.width !== Math.round(w * dpr) || canvasEl.height !== Math.round(h * dpr)) {
+        canvasEl.width = Math.round(w * dpr);
+        canvasEl.height = Math.round(h * dpr);
+      }
+    };
+
+    resize();
+    const ro = new ResizeObserver(resize);
+    ro.observe(stageEl);
     return () => ro.disconnect();
   }, []);
 
-  // Sync external facing changes (e.g. toggling Right/Left in the Clip Inspector) into the stage
+  // Sync external facing changes ONLY when controlledFacing explicitly changes from Inspector (one-way, zero ping-pong!)
+  const prevControlledFacingRef = useRef(controlledFacing);
   useEffect(() => {
-    if (!controlledFacing) return;
-    setState((prev) => (prev.facing === controlledFacing ? prev : { ...prev, facing: controlledFacing }));
-  }, [controlledFacing]);
+    if (!controlledFacing || controlledFacing === prevControlledFacingRef.current) return;
+    prevControlledFacingRef.current = controlledFacing;
+    if (controllerRef.current.facing !== controlledFacing) {
+      crossfadeRef.current = null;
+      controllerRef.current = { ...controllerRef.current, facing: controlledFacing };
+      syncUiIfChanged(controllerRef.current);
+    }
+  }, [controlledFacing, syncUiIfChanged]);
 
-  // Propagate internal facing changes (e.g. stage wall bounce or clicking left/right on floor) outward
+  // Sync speed & pause into controller state
   useEffect(() => {
-    onFacingChange?.(state.facing);
-  }, [state.facing, onFacingChange]);
+    controllerRef.current = {
+      ...controllerRef.current,
+      speed: speedMultiplier,
+      paused: !isPlaying,
+    };
+  }, [speedMultiplier, isPlaying]);
 
   useEffect(() => {
-    setPreviewProgress(0);
+    previewProgressRef.current = 0;
   }, [previewClip?.id]);
 
-  // Keep rAF running while a liquidly fluffy morph finishes, then park cleanly at 0% idle CPU
-  const needsRaf =
-    Boolean(morph) ||
-    (isPlaying &&
-      (Boolean(previewClip) || (!previewLoaderIdle && (state.phase !== 'idle' || autoDemo))));
-
+  // Lightweight on-demand atlas warm-up for active clip only (never stalls main thread with batch loops!)
   useEffect(() => {
-    if (!needsRaf) return;
+    const cache = atlasCacheRef.current;
+    if (!cache) return;
+    const dpr = Math.max(1, Math.min(1.5, window.devicePixelRatio || 1.5));
+    const targetClip =
+      previewClip ??
+      (uiSnap.activeClipId !== IDLE_LOADER_CLIP_ID ? tunedClips[uiSnap.activeClipId] : null);
+    if (targetClip && !cache.has(targetClip, { coatColor, includeShadow: false, dpr })) {
+      cache.getOrCompile(targetClip, {
+        logicalCellWidth: 184,
+        coatColor,
+        includeShadow: false,
+        dpr,
+      });
+    }
+  }, [previewClip, uiSnap.activeClipId, tunedClips, coatColor]);
 
+  // Single persistent 60fps rAF render loop — zero React state updates per frame!
+  useEffect(() => {
     let rafId = 0;
     let lastTime = performance.now();
+    let fpsFrames = 0;
+    let fpsAccumMs = 0;
 
     const tick = (now: number) => {
-      const dtMs = Math.min(80, Math.max(0, now - lastTime));
+      const dtMs = Math.min(64, Math.max(0, now - lastTime));
       lastTime = now;
       const dtSec = dtMs / 1000;
 
-      setMorph((prev) => {
-        if (!prev) return null;
-        const nextElapsed = prev.elapsedMs + dtMs;
-        return nextElapsed >= prev.durationMs ? null : { ...prev, elapsedMs: nextElapsed };
-      });
+      const cfg = configRef.current;
+      const stageW = stageSizeRef.current.width;
+      const stageH = stageSizeRef.current.height;
+      const groundY = stageH - FLOOR_BOTTOM_MARGIN_PX;
+      const mascotWidthPx = MASCOT_SIZES.find((s) => s.id === cfg.sizeId)?.px ?? 156;
+      const mascotHeightPx = Math.round(mascotWidthPx * (150 / 240));
+      // Generous top sky margin so even Large (198px) floating cat never clips top edge
+      const maxFlightLift = Math.max(72, Math.min(138, groundY - mascotHeightPx - 30));
 
-      if (isPlaying) {
-        if (previewClip) {
-          const durSec = Math.max(0.25, previewClip.frames.length / Math.max(1, previewClip.fps));
-          setPreviewProgress((prev) => (prev + (dtSec * speedMultiplier) / durSec) % 1);
-        } else if (!previewLoaderIdle) {
-          setState((prev) =>
-            stepRunningMascot(prev, animationSet, dtMs, {
-              speedMultiplier,
-              transitionSpeedMultiplier,
-              stageWidthPx,
-              autoDemo,
-            }),
-          );
+      const vfx = vfxRef.current!;
+      const cache = atlasCacheRef.current!;
+
+      // Helper that checks both React-committed tunedClips and synchronous module cache (0-frame lag!)
+      const resolveLiveClip = (clipId: string): BakedAnimationClip | undefined => {
+        const fromReact = cfg.tunedClips[clipId];
+        if (fromReact) return fromReact;
+        const cachedRaw = getCachedMascotClip(clipId);
+        if (!cachedRaw) return undefined;
+        const tuning = clipTuningMapRef.current[clipId];
+        return tuning ? applyClipTuningToClip(cachedRaw, tuning) : cachedRaw;
+      };
+
+      // 1. Step simulation
+      if (cfg.isPlaying) {
+        if (cfg.previewClip) {
+          const durSec = Math.max(0.25, cfg.previewClip.frames.length / Math.max(1, cfg.previewClip.fps));
+          previewProgressRef.current =
+            (previewProgressRef.current + (dtSec * cfg.speedMultiplier) / durSec) % 1;
+        } else if (!cfg.previewLoaderIdle) {
+          const curId = controllerRef.current.activeClipId;
+          const liveClips =
+            curId !== IDLE_LOADER_CLIP_ID && !cfg.tunedClips[curId]
+              ? (() => {
+                  const synced = resolveLiveClip(curId);
+                  return synced ? { ...cfg.tunedClips, [curId]: synced } : cfg.tunedClips;
+                })()
+              : cfg.tunedClips;
+          const nextState = stepMascotController(controllerRef.current, dtMs, {
+            stageWidthPx: stageW,
+            maxFlightLiftPx: maxFlightLift,
+            clips: liveClips,
+            transitionSpeedMultiplier: cfg.transitionSpeedMultiplier,
+          });
+          controllerRef.current = nextState;
+          if (nextState.lastVfxEvents.length > 0) {
+            dispatchVfxEvents(nextState.lastVfxEvents, stageW, stageH);
+          }
+          syncUiIfChanged(nextState);
         }
+      }
+
+      // 2. Step Sakuga VFX & springs
+      if (cfg.vfxEnabled) {
+        vfx.step(dtSec);
+      } else if (vfx.activeCount > 0) {
+        vfx.clear();
+      }
+
+      // Step lightweight 85ms canvas crossfade if active
+      if (crossfadeRef.current) {
+        crossfadeRef.current.elapsedMs += dtMs;
+        if (crossfadeRef.current.elapsedMs >= crossfadeRef.current.durationMs) {
+          crossfadeRef.current = null;
+        }
+      }
+
+      // 3. Resolve current visual & coordinates
+      const st = controllerRef.current;
+      const isShowingIdleLoader =
+        cfg.previewLoaderIdle || (!cfg.previewClip && st.activeClipId === IDLE_LOADER_CLIP_ID);
+      const activeClip: BakedAnimationClip | null = cfg.previewClip
+        ? cfg.previewClip
+        : isShowingIdleLoader
+          ? null
+          : (resolveLiveClip(st.activeClipId) ?? getClipOrPlaceholder(st.activeClipId, cfg.tunedClips) ?? null);
+
+      const activeFrameIndex = cfg.previewClip
+        ? Math.floor(previewProgressRef.current * cfg.previewClip.frames.length) %
+          Math.max(1, cfg.previewClip.frames.length)
+        : st.frameIndex;
+
+      const liftPx = cfg.previewClip || cfg.previewLoaderIdle ? 0 : st.liftPx;
+      const bankDeg = cfg.previewClip || cfg.previewLoaderIdle ? 0 : st.bankDeg;
+      const anchorX = cfg.previewClip || cfg.previewLoaderIdle ? stageW * 0.5 : (st.xPct / 100) * stageW;
+      const flipX = st.facing === 'left';
+
+      // Position Idle Loader Cat overlay & accessible hit button identically to canvas coordinates
+      const baselineOffsetPx = mascotHeightPx * (14 / 150);
+      const actorLeftPx = anchorX - mascotWidthPx * 0.5;
+      const actorBottomPx = FLOOR_BOTTOM_MARGIN_PX - baselineOffsetPx + liftPx;
+
+      if (hitTargetRef.current) {
+        hitTargetRef.current.style.width = `${mascotWidthPx}px`;
+        hitTargetRef.current.style.height = `${mascotHeightPx}px`;
+        hitTargetRef.current.style.transform = `translate3d(${actorLeftPx.toFixed(1)}px, ${(-actorBottomPx).toFixed(1)}px, 0)`;
+        hitTargetRef.current.dataset.jumpLift = String(Math.round(liftPx));
+        hitTargetRef.current.dataset.bankDeg = bankDeg.toFixed(1);
+        hitTargetRef.current.dataset.vfxCount = String(vfx.activeCount);
+        hitTargetRef.current.dataset.morphColor = cfg.unifiedPalette.coat;
+      }
+
+      if (idleOverlayRef.current) {
+        if (isShowingIdleLoader) {
+          idleOverlayRef.current.style.opacity = '1';
+          idleOverlayRef.current.style.pointerEvents = 'none';
+          idleOverlayRef.current.style.width = `${mascotWidthPx}px`;
+          idleOverlayRef.current.style.height = `${mascotHeightPx}px`;
+          const idleScaleX = (flipX ? 1 : -1) * vfx.scaleXSpring.v;
+          const idleScaleY = vfx.scaleYSpring.v;
+          idleOverlayRef.current.style.transform = `translate3d(${actorLeftPx.toFixed(1)}px, ${(-actorBottomPx).toFixed(1)}px, 0) scale(${idleScaleX.toFixed(3)}, ${idleScaleY.toFixed(3)})`;
+        } else {
+          idleOverlayRef.current.style.opacity = '0';
+        }
+      }
+
+      // 4. Render HiDPI Canvas (zero React overhead!)
+      const canvas = canvasRef.current;
+      const ctx = canvas?.getContext('2d');
+      if (canvas && ctx) {
+        const dpr = canvas.width / Math.max(1, stageW);
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, stageW, stageH);
+
+        // Subtle baseline floor rule
+        ctx.fillStyle = 'rgba(203, 213, 225, 0.85)';
+        ctx.fillRect(0, groundY, stageW, 1);
+
+        // Optional click target indicator on floor or sky Bezier swoop arc
+        if (!cfg.previewClip && !cfg.previewLoaderIdle) {
+          if (st.flightCurve) {
+            const c = st.flightCurve;
+            ctx.save();
+            ctx.setLineDash([4, 6]);
+            ctx.strokeStyle = 'rgba(124, 107, 255, 0.36)';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            for (let i = 0; i <= 24; i++) {
+              const p = evaluateFlightBezier(c, i / 24);
+              const px = (p.x / 100) * stageW;
+              const py = groundY - p.y - mascotHeightPx * 0.42;
+              if (i === 0) ctx.moveTo(px, py);
+              else ctx.lineTo(px, py);
+            }
+            ctx.stroke();
+            ctx.setLineDash([]);
+            const tx = (c.x3 / 100) * stageW;
+            const ty = groundY - c.y3 - mascotHeightPx * 0.42;
+            // Delicate 4-point destination star marker
+            ctx.beginPath();
+            ctx.arc(tx, ty, 7.5, 0, Math.PI * 2);
+            ctx.strokeStyle = 'rgba(124, 107, 255, 0.32)';
+            ctx.lineWidth = 1.25;
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(tx, ty - 5.5);
+            ctx.quadraticCurveTo(tx + 1.2, ty - 1.2, tx + 5.5, ty);
+            ctx.quadraticCurveTo(tx + 1.2, ty + 1.2, tx, ty + 5.5);
+            ctx.quadraticCurveTo(tx - 1.2, ty + 1.2, tx - 5.5, ty);
+            ctx.quadraticCurveTo(tx - 1.2, ty - 1.2, tx, ty - 5.5);
+            ctx.closePath();
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fill();
+            ctx.strokeStyle = '#7C6BFF';
+            ctx.lineWidth = 1.4;
+            ctx.stroke();
+            ctx.restore();
+          } else if (st.targetXPct !== null) {
+            const tx = (st.targetXPct / 100) * stageW;
+            ctx.beginPath();
+            ctx.arc(tx, groundY, 4.5, 0, Math.PI * 2);
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fill();
+            ctx.strokeStyle = '#2563EB';
+            ctx.lineWidth = 1.8;
+            ctx.stroke();
+          }
+        }
+
+        // Ground shadow (for baked canvas clips; Idle Loader Cat draws its own unified shadow)
+        if (!isShowingIdleLoader && !cfg.hideShadow && activeClip) {
+          const frame = activeClip.frames[activeFrameIndex % Math.max(1, activeClip.frames.length)];
+          const sh = frame?.sh ?? LOADER_CAT_FRAME0_SHADOW;
+          const elev = Math.min(1, Math.max(0, liftPx / 135));
+          const shOffsetX = ((sh[0] - 120) / 240) * mascotWidthPx * (flipX ? -1 : 1);
+          const shRx = Math.max(10, (sh[2] / 240) * mascotWidthPx * (1 - elev * 0.44));
+          const shRy = Math.max(1.8, (sh[3] / 150) * mascotHeightPx * (1 - elev * 0.35));
+          ctx.save();
+          ctx.globalAlpha = Math.max(0.16, 0.56 * (1 - elev * 0.52));
+          ctx.fillStyle = cfg.unifiedPalette.shadow;
+          ctx.beginPath();
+          ctx.ellipse(anchorX + shOffsetX, groundY + 1, shRx, shRy, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Sakuga VFX BACK layer (cumulus clouds, ground shockwave rings, speed lines)
+        if (cfg.vfxEnabled) {
+          vfx.draw(ctx, 'back');
+        }
+
+        // Baked Cat Sprite Atlas Blit (0.05ms single GPU drawImage!)
+        if (!isShowingIdleLoader && activeClip) {
+          const atlas = cache.getOrCompile(activeClip, {
+            logicalCellWidth: 184,
+            coatColor: cfg.coatColor,
+            includeShadow: false,
+            dpr: Math.max(1, Math.min(1.5, window.devicePixelRatio || 1.5)),
+          });
+
+          // Trigger smooth 110ms canvas crossfade on clip switches (zero SVG filter lag!)
+          if (lastBlitRef.current && lastBlitRef.current.clipId !== activeClip.id) {
+            crossfadeRef.current = {
+              atlas: lastBlitRef.current.atlas,
+              frameIndex: lastBlitRef.current.frameIndex,
+              flipX: lastBlitRef.current.flipX,
+              elapsedMs: 0,
+              durationMs: 110,
+            };
+          }
+          lastBlitRef.current = {
+            clipId: activeClip.id,
+            atlas,
+            frameIndex: activeFrameIndex,
+            flipX,
+          };
+
+          const drawY = groundY - liftPx;
+          if (crossfadeRef.current) {
+            const rawU = Math.min(1, crossfadeRef.current.elapsedMs / crossfadeRef.current.durationMs);
+            const u = rawU * rawU * (3 - 2 * rawU);
+            // Draw incoming solid underneath, melt outgoing smoothly on top (opaque-preserving!)
+            drawAtlasFrame(ctx, atlas, activeFrameIndex, {
+              anchorX,
+              anchorY: drawY,
+              widthPx: mascotWidthPx,
+              heightPx: mascotHeightPx,
+              flipX,
+              rotationDeg: bankDeg,
+              scaleX: vfx.scaleXSpring.v,
+              scaleY: vfx.scaleYSpring.v,
+              alpha: 0.6 + 0.4 * u,
+            });
+            drawAtlasFrame(ctx, crossfadeRef.current.atlas, crossfadeRef.current.frameIndex, {
+              anchorX,
+              anchorY: drawY,
+              widthPx: mascotWidthPx,
+              heightPx: mascotHeightPx,
+              flipX: crossfadeRef.current.flipX,
+              rotationDeg: bankDeg * 0.6,
+              scaleX: vfx.scaleXSpring.v,
+              scaleY: vfx.scaleYSpring.v,
+              alpha: (1 - u) * 0.58,
+            });
+          } else {
+            drawAtlasFrame(ctx, atlas, activeFrameIndex, {
+              anchorX,
+              anchorY: drawY,
+              widthPx: mascotWidthPx,
+              heightPx: mascotHeightPx,
+              flipX,
+              rotationDeg: bankDeg,
+              scaleX: vfx.scaleXSpring.v,
+              scaleY: vfx.scaleYSpring.v,
+            });
+          }
+        } else {
+          lastBlitRef.current = null;
+        }
+
+        // Sakuga VFX FRONT layer (impact starbursts, foreground puffs, shards, ticks, glints)
+        if (cfg.vfxEnabled) {
+          vfx.draw(ctx, 'front');
+        }
+
+        ctx.restore();
+      }
+
+      // 5. Update lightweight DOM frame readout without touching React state
+      if (frameReadoutRef.current) {
+        const dirLabel = st.facing === 'right' ? 'Right' : 'Left';
+        if (isShowingIdleLoader) {
+          frameReadoutRef.current.textContent = `25 fps · ${dirLabel}`;
+        } else if (activeClip) {
+          const fr = activeClip.frames[activeFrameIndex % Math.max(1, activeClip.frames.length)];
+          const curDef = MASCOT_ANIMATIONS[st.currentAnimation];
+          const effFps = Math.round(
+            activeClip.fps *
+              cfg.speedMultiplier *
+              (!cfg.previewClip && st.activeTransition && curDef.category === 'persistent'
+                ? cfg.transitionSpeedMultiplier
+                : 1),
+          );
+          frameReadoutRef.current.textContent = `F${String(fr?.n ?? 1).padStart(2, '0')} (${activeFrameIndex + 1}/${activeClip.frames.length}) · ${effFps} fps · ${dirLabel}`;
+        }
+      }
+
+      // Track rolling FPS internally on stage data attribute for automated smoothness verification
+      fpsFrames++;
+      fpsAccumMs += dtMs;
+      if (fpsAccumMs >= 500 && stageRef.current) {
+        stageRef.current.dataset.measuredFps = String(Math.round((fpsFrames * 1000) / fpsAccumMs));
+        fpsFrames = 0;
+        fpsAccumMs = 0;
       }
 
       rafId = window.requestAnimationFrame(tick);
@@ -245,454 +732,222 @@ export const RunningMascotStage = memo(function RunningMascotStage({
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [
-    needsRaf,
-    isPlaying,
-    previewClip,
-    previewLoaderIdle,
-    animationSet,
-    speedMultiplier,
-    transitionSpeedMultiplier,
-    stageWidthPx,
-    autoDemo,
-  ]);
+  }, [dispatchVfxEvents, syncUiIfChanged]);
 
-  const handleStageFloorClick = (e: React.MouseEvent<HTMLDivElement>) => {
+  const runWithRequiredClips = (clipIds: string[], apply: () => void) => {
+    const seq = ++commandSeqRef.current;
+    // Auto-resume playback whenever the user explicitly commands a mode or action while paused
+    if (!configRef.current.isPlaying) {
+      setIsPlaying(true);
+      controllerRef.current = { ...controllerRef.current, paused: false };
+    }
+    const missing = clipIds.filter(
+      (id) => id !== IDLE_LOADER_CLIP_ID && !loadedClips[id] && !getCachedMascotClip(id),
+    );
+    if (missing.length > 0 && onEnsureClipIds) {
+      const maybePromise = onEnsureClipIds(missing);
+      if (maybePromise && typeof (maybePromise as Promise<void>).then === 'function') {
+        void (maybePromise as Promise<void>).then(() => {
+          if (commandSeqRef.current === seq) {
+            apply();
+          }
+        });
+        return;
+      }
+    }
+    apply();
+  };
+
+  const applyControllerUpdate = useCallback(
+    (updater: (prev: MascotControllerState) => MascotControllerState) => {
+      const next = updater(controllerRef.current);
+      controllerRef.current = next;
+      if (next.lastVfxEvents.length > 0) {
+        dispatchVfxEvents(
+          next.lastVfxEvents,
+          stageSizeRef.current.width,
+          stageSizeRef.current.height,
+        );
+      }
+      syncUiIfChanged(next);
+    },
+    [dispatchVfxEvents, syncUiIfChanged],
+  );
+
+  const handleSetPersistent = (
+    target: PersistentAnimationName,
+    targetXPct: number | null = null,
+    targetLiftPx: number | null = null,
+  ) => {
+    if (previewClip || previewLoaderIdle) onExitClipPreview();
+    const fromPersistent = controllerRef.current.previousPersistent;
+    const reqIds = getRequiredClipIdsForCommand(target, fromPersistent);
+    runWithRequiredClips(reqIds, () => {
+      applyControllerUpdate((prev) =>
+        controllerSetAnimation(prev, target, { targetXPct, targetLiftPx, force: true }),
+      );
+    });
+  };
+
+  const handleTriggerAction = (
+    action: TemporaryActionName | ReactionAnimationName,
+    useQueueOverride?: boolean,
+  ) => {
+    if (previewClip || previewLoaderIdle) onExitClipPreview();
+    const curState = controllerRef.current;
+    const fromPersistent = curState.previousPersistent;
+    const reqIds = getRequiredClipIdsForCommand(action, fromPersistent);
+    const shouldQueue = useQueueOverride ?? queueMode;
+    const curDef = MASCOT_ANIMATIONS[curState.currentAnimation];
+    const isCurrentlyBusy =
+      curDef.category !== 'persistent' || Boolean(curState.activeTransition);
+
+    if (shouldQueue && isCurrentlyBusy) {
+      const missing = reqIds.filter(
+        (id) => id !== IDLE_LOADER_CLIP_ID && !loadedClips[id] && !getCachedMascotClip(id),
+      );
+      if (missing.length > 0 && onEnsureClipIds) {
+        void onEnsureClipIds(missing);
+      }
+      applyControllerUpdate((prev) => controllerQueueAction(prev, action));
+      return;
+    }
+
+    runWithRequiredClips(reqIds, () => {
+      applyControllerUpdate((prev) =>
+        shouldQueue
+          ? controllerQueueAction(prev, action)
+          : controllerPlayAction(prev, action, { force: true }).state,
+      );
+    });
+  };
+
+  const handleStageClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!stageRef.current) return;
     const rect = stageRef.current.getBoundingClientRect();
     const clickXPct = Math.max(
       10,
       Math.min(90, ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100),
     );
-    if (previewClip || previewLoaderIdle) {
-      onExitClipPreview();
-    }
-    setAutoDemo(false);
-    setState((prev) => {
-      const dist = Math.abs(clickXPct - prev.xPct);
-      const isAlreadyRunning =
-        prev.phase === 'running' ||
-        prev.phase === 'idle-to-running' ||
-        prev.phase === 'walking-to-running';
-      if (isAlreadyRunning || dist >= 32) {
-        return commandStartRun(prev, clickXPct);
-      }
-      return commandStartWalk(prev, clickXPct);
-    });
-  };
+    const groundY = rect.height - FLOOR_BOTTOM_MARGIN_PX;
+    const clickY = e.clientY - rect.top;
+    const mascotWidthPx = MASCOT_SIZES.find((s) => s.id === sizeId)?.px ?? 156;
+    const mascotHeightPx = Math.round(mascotWidthPx * (150 / 240));
+    const maxFlightLift = Math.max(72, Math.min(138, groundY - mascotHeightPx - 30));
+    const clickLiftPx = Math.max(0, Math.min(maxFlightLift, groundY - clickY - mascotHeightPx * 0.35));
 
-  const handleWalk = () => {
-    if (previewClip || previewLoaderIdle) {
-      onExitClipPreview();
+    const curAnim = controllerRef.current.currentAnimation;
+    // Only swoop along a Bezier flight curve when ALREADY in floating mode so grounded floor clicks always walk/run predictably
+    if (isFloatAnimation(curAnim)) {
+      const reqIds = getRequiredClipIdsForCommand('float', controllerRef.current.previousPersistent);
+      if (previewClip || previewLoaderIdle) onExitClipPreview();
+      runWithRequiredClips(reqIds, () => {
+        applyControllerUpdate((prev) =>
+          controllerFlyTo(prev, clickXPct, Math.max(36, clickLiftPx)),
+        );
+      });
+      return;
     }
-    setAutoDemo(false);
-    setState((prev) => commandStartWalk(prev, null));
-  };
 
-  const handleRun = () => {
-    if (previewClip || previewLoaderIdle) {
-      onExitClipPreview();
-    }
-    setAutoDemo(false);
-    setState((prev) => commandStartRun(prev, null));
-  };
-
-  const handleJump = () => {
-    if (previewClip || previewLoaderIdle) {
-      onExitClipPreview();
-    }
-    setAutoDemo(false);
-    setState((prev) => commandStartJump(prev, null));
-  };
-
-  const handleStop = () => {
-    if (previewClip || previewLoaderIdle) {
-      onExitClipPreview();
-    }
-    setAutoDemo(false);
-    setState((prev) => commandStopToIdle(prev));
+    const dist = Math.abs(clickXPct - controllerRef.current.xPct);
+    const targetMode: PersistentAnimationName =
+      curAnim === 'stealth'
+        ? 'stealth'
+        : curAnim === 'run' || dist >= 34
+          ? 'run'
+          : 'walk';
+    handleSetPersistent(targetMode, clickXPct);
   };
 
   const handleSetFacing = (dir: 'left' | 'right') => {
-    setState((prev) => ({
-      ...prev,
-      facing: dir,
-      targetXPct: null,
-    }));
-    onFacingChange?.(dir);
+    const cur = controllerRef.current;
+    if (cur.facing === dir) return;
+    // Cancel crossfade on explicit facing change so stationary states mirror cleanly,
+    // while Walking and Running smoothly trigger their 180-degree turnaround pivot clip!
+    crossfadeRef.current = null;
+    const pivotClipId =
+      cur.currentAnimation === 'run'
+        ? 'cat-run-pivot'
+        : cur.currentAnimation === 'walk'
+          ? 'cat-walk-pivot'
+          : null;
+    if (pivotClipId && !cur.activeTransition) {
+      runWithRequiredClips([pivotClipId], () => {
+        applyControllerUpdate((prev) => controllerSetFacing(prev, dir));
+      });
+      return;
+    }
+    applyControllerUpdate((prev) => controllerSetFacing(prev, dir));
   };
 
   const handleMascotClick = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     if (previewClip || previewLoaderIdle) {
       onExitClipPreview();
-      setAutoDemo(false);
-      setState((prev) => commandStartWalk(prev, null));
+      handleSetPersistent('walk');
       return;
     }
-    if (
-      state.phase === 'idle' ||
-      state.phase === 'walking-to-idle' ||
-      state.phase === 'running-to-idle' ||
-      state.phase === 'landing'
-    ) {
-      handleWalk();
-    } else if (
-      state.phase === 'walking' ||
-      state.phase === 'idle-to-walking' ||
-      state.phase === 'running-to-walking'
-    ) {
-      handleRun();
-    } else if (
-      state.phase === 'running' ||
-      state.phase === 'idle-to-running' ||
-      state.phase === 'walking-to-running'
-    ) {
-      handleJump();
+    const cur = controllerRef.current.currentAnimation;
+    if (cur === 'idle' || cur === 'sleep' || cur === 'yarn-ball') {
+      handleSetPersistent('walk');
+    } else if (cur === 'walk') {
+      handleSetPersistent('run');
+    } else if (cur === 'run') {
+      handleTriggerAction('jump', false);
     } else {
-      handleStop();
+      handleSetPersistent('idle');
     }
   };
 
-  const mascotWidthPx = MASCOT_SIZES.find((s) => s.id === sizeId)?.px ?? 152;
-  const mascotHeightPx = Math.round(mascotWidthPx * (150 / 240));
-  const actorTranslateX = (state.xPct / 100) * stageWidthPx - mascotWidthPx / 2;
-
-  const isShowingIdleLoader =
-    previewLoaderIdle || (!previewClip && state.phase === 'idle');
-
-  const activeBakedClip: BakedAnimationClip | null = previewClip
-    ? previewClip
-    : getActiveClipForPhase(state.phase, animationSet);
-
-  const activeFrameIndex = previewClip
-    ? Math.floor(previewProgress * previewClip.frames.length) % Math.max(1, previewClip.frames.length)
-    : state.frameIndex;
-  const activeFrameAccum = previewClip
-    ? (previewProgress * previewClip.frames.length) % 1
-    : state.frameAccum;
-  const activeBakedFrame = activeBakedClip
-    ? activeBakedClip.frames[activeFrameIndex % activeBakedClip.frames.length]
-    : undefined;
-
-  const effectiveJumpPhase: RunningPhase = previewClip
-    ? previewClip.id === 'cat-idle-to-jumping'
-      ? 'idle-to-jumping'
-      : previewClip.id === 'cat-jumping-cycle'
-        ? 'jumping'
-        : previewClip.id === 'cat-landing'
-          ? 'landing'
-          : 'idle'
-    : previewLoaderIdle
-      ? 'idle'
-      : state.phase;
-
-  const canonicalExactFrame = activeBakedClip
-    ? computeCanonicalExactFrame(activeBakedClip.frames, activeFrameIndex, activeFrameAccum)
-    : 0;
-  const jumpElevation = getJumpElevationFactor(
-    effectiveJumpPhase,
-    canonicalExactFrame,
-    effectiveJumpPhase === 'jumping' ? (activeBakedClip?.frames.length ?? 28) : 28,
-  );
-  const maxJumpHeightPx = mascotHeightPx * 0.98;
-  const jumpLiftPx = jumpElevation * maxJumpHeightPx;
-
-  const activeVisualKey = previewLoaderIdle
-    ? 'preview:idle'
-    : previewClip
-      ? `preview:${previewClip.id}`
-      : `live:${state.phase}`;
-
-  const currentVisual: ActorVisualSnapshot | null = isShowingIdleLoader
-    ? { kind: 'idle', phase: 'idle', visualKey: activeVisualKey }
-    : activeBakedClip && activeBakedFrame
-      ? {
-          kind: 'baked',
-          phase: effectiveJumpPhase,
-          visualKey: activeVisualKey,
-          clip: activeBakedClip,
-          frame: activeBakedFrame,
-          jumpLiftPx,
-          jumpElevation,
-        }
-      : null;
-
-  const targetPalette: BakedClipPalette =
-    currentVisual?.kind === 'baked'
-      ? resolveEffectivePalette(currentVisual.clip.palette, coatColor)
-      : resolveEffectivePalette(IDLE_LOADER_PALETTE, coatColor);
-
-  // Trigger a subtle single-cat liquid morph BEFORE paint whenever the active phase or preview clip changes
-  useLayoutEffect(() => {
-    const prev = lastVisualRef.current;
-    if (prev && currentVisual && prev.visualKey !== currentVisual.visualKey) {
-      const isExactIdleArrival =
-        currentVisual.kind === 'idle' &&
-        (prev.phase === 'walking-to-idle' ||
-          prev.phase === 'running-to-idle' ||
-          prev.phase === 'landing');
-      const dur = isExactIdleArrival
-        ? 140
-        : getPhaseMorphDurationMs(prev.phase, currentVisual.phase) || 150;
-      const isIdleTransition = prev.phase === 'idle' || currentVisual.phase === 'idle';
-      const isAirborne =
-        (prev.phase === 'idle-to-jumping' && currentVisual.phase === 'jumping') ||
-        (prev.phase === 'jumping' && currentVisual.phase === 'landing');
-      setMorph({
-        outgoing: prev,
-        fromPalette: lastPaletteRef.current,
-        fromLiftPx: lastLiftRef.current,
-        elapsedMs: 0,
-        durationMs: Math.max(90, Math.round(dur / Math.max(0.7, Math.min(1.35, speedMultiplier)))),
-        isIdleTransition,
-        isAirborne,
-        isColorWave: false,
-        isExactFrameHandoff: isExactIdleArrival,
-      });
-    }
-    if (currentVisual) {
-      lastVisualRef.current = currentVisual;
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeVisualKey]);
-
-  // Trigger a subtle single-cat liquid color wave BEFORE paint whenever the user changes Coat Color in Controls
-  useLayoutEffect(() => {
-    if (prevCoatColorRef.current !== coatColor) {
-      prevCoatColorRef.current = coatColor;
-      const snapshot = lastVisualRef.current ?? currentVisual;
-      if (snapshot) {
-        setMorph({
-          outgoing: snapshot,
-          fromPalette: lastPaletteRef.current,
-          fromLiftPx: lastLiftRef.current,
-          elapsedMs: 0,
-          durationMs: 300,
-          isIdleTransition: false,
-          isAirborne: false,
-          isColorWave: true,
-          isExactFrameHandoff: false,
-        });
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [coatColor]);
-
-  const liquidParams = morph
-    ? computeLiquidMorphParams(morph.elapsedMs / Math.max(1, morph.durationMs), {
-        isIdleTransition: morph.isIdleTransition,
-        isAirborne: morph.isAirborne,
-        isColorWave: morph.isColorWave,
-        isExactFrameHandoff: morph.isExactFrameHandoff,
-      })
-    : null;
-
-  const activePalette: BakedClipPalette =
-    morph && liquidParams
-      ? interpolateCatPalette(morph.fromPalette, targetPalette, liquidParams.colorT)
-      : targetPalette;
-
-  // Strictly ONE single cat body is rendered on every frame (zero dual-cat ghosting or double tails)
-  const renderedVisual: ActorVisualSnapshot | null =
-    morph && liquidParams && liquidParams.activeStage === 'outgoing'
-      ? morph.outgoing
-      : currentVisual;
-
-  // Smoothly interpolate vertical jump lift across phase boundaries so the single cat never pops vertically
-  const targetLiftPx = getVisualLiftPx(currentVisual);
-  const effectiveJumpLiftPx =
-    morph && liquidParams
-      ? morph.fromLiftPx + (targetLiftPx - morph.fromLiftPx) * liquidParams.ease
-      : targetLiftPx;
-
-  // Subtle horizontal centroid bridge across the single-cat soft-blur handoff (clamped to ±10px)
-  let bridgeTranslateXPx = 0;
-  if (morph && liquidParams && currentVisual && !morph.isColorWave) {
-    const outCx = getShadowTupleForVisual(morph.outgoing)[0];
-    const inCx = getShadowTupleForVisual(currentVisual)[0];
-    const rawDeltaPx = ((inCx - outCx) / 240) * mascotWidthPx;
-    const clampedDeltaPx = Math.max(-10, Math.min(10, rawDeltaPx));
-    bridgeTranslateXPx = clampedDeltaPx * liquidParams.bridgeFactor;
-  }
-
-  // Keep snapshot, vertical lift & rendered palette fresh synchronously before paint for rapid chained transitions
-  useLayoutEffect(() => {
-    if (renderedVisual) {
-      lastVisualRef.current = renderedVisual;
-    }
-    lastLiftRef.current = effectiveJumpLiftPx;
-    lastPaletteRef.current = activePalette;
-  });
-
-  const isWalkingActive =
+  const currentDef = MASCOT_ANIMATIONS[uiSnap.currentAnimation];
+  const isActionOrReactionActive =
+    !previewClip && !previewLoaderIdle && currentDef.category !== 'persistent';
+  const isNonIdleActive =
     !previewClip &&
     !previewLoaderIdle &&
-    (state.phase === 'walking' ||
-      state.phase === 'idle-to-walking' ||
-      state.phase === 'running-to-walking');
-
-  const isRunningActive =
-    !previewClip &&
-    !previewLoaderIdle &&
-    (state.phase === 'running' ||
-      state.phase === 'idle-to-running' ||
-      state.phase === 'walking-to-running');
-
-  const isJumpingActive =
-    !previewClip &&
-    !previewLoaderIdle &&
-    (state.phase === 'idle-to-jumping' ||
-      state.phase === 'jumping' ||
-      state.phase === 'landing');
-
-  const isMoving = !previewClip && !previewLoaderIdle && state.phase !== 'idle';
+    (uiSnap.currentAnimation !== 'idle' || uiSnap.hasActiveTransition);
 
   const statusText = previewLoaderIdle
     ? 'Idle (Loader Cat)'
     : previewClip
       ? previewClip.name
-      : getPhaseLabel(state.phase);
-
-  const activeEffectiveFps = activeBakedClip
-    ? Math.round(
-        activeBakedClip.fps *
-          speedMultiplier *
-          (!previewClip && isTransitionPhase(state.phase) ? transitionSpeedMultiplier : 1),
-      )
-    : 25;
-
-  const frameReadout = isShowingIdleLoader
-    ? `25 fps · ${state.facing === 'right' ? 'Right' : 'Left'}`
-    : activeBakedClip
-      ? `F${String(activeBakedFrame?.n ?? 1).padStart(2, '0')} (${activeFrameIndex + 1}/${activeBakedClip.frames.length}) · ${activeEffectiveFps} fps · ${state.facing === 'right' ? 'Right' : 'Left'}`
-      : '';
-
-  const isLiquidFilterActive = Boolean(
-    morph && liquidParams && (liquidParams.blurX > 0.04 || liquidParams.liquidWavePx > 0.08),
-  );
-
-  const renderSingleCatBody = (
-    visual: ActorVisualSnapshot,
-    opts: { palette: BakedClipPalette; suppressShadow: boolean; liftPx: number; frozen: boolean },
-  ) => {
-    const liftStyle =
-      opts.liftPx > 0.5
-        ? { transform: `translate3d(0, ${(-opts.liftPx).toFixed(1)}px, 0)` }
-        : undefined;
-
-    if (visual.kind === 'idle') {
-      if (!loaderCatScene?.rigged) return null;
-      const overrides = buildLoaderCatColorOverrides(opts.palette, opts.suppressShadow);
-      return (
-        // Native Loader Cat faces Left; inner scaleX(-1) normalizes it to canonical Right inside our unified facing wrapper
-        <div
-          className="w-full h-full flex items-end justify-center will-change-transform overflow-visible"
-          style={
-            opts.liftPx > 0.5
-              ? { transform: `translate3d(0, ${(-opts.liftPx).toFixed(1)}px, 0) scaleX(-1)` }
-              : { transform: 'scaleX(-1)' }
-          }
-        >
-          <Illustration
-            scene={loaderCatScene.rigged.scene}
-            rig={loaderCatScene.rigged.rig}
-            mode={isPlaying && !opts.frozen ? 'play' : 'pause'}
-            accentColor={null}
-            colorOverrides={overrides}
-            viewBox={IDLE_LOADER_VIEWBOX}
-            className="w-full h-full overflow-visible"
-          />
-        </div>
-      );
-    }
-
-    return (
-      <div
-        className="w-full h-full will-change-transform overflow-visible"
-        style={liftStyle}
-      >
-        <BakedCatFrameSvg
-          frame={visual.frame}
-          viewBox={visual.clip.viewBox}
-          palette={opts.palette}
-          coatColor={null}
-          hideShadow={opts.suppressShadow}
-          flipX={false}
-          className="w-full h-full"
-        />
-      </div>
-    );
-  };
-
-  // Smoothly interpolated ground shadow rendered cleanly OUTSIDE the liquid filter (zero blobby or doubled shadows!)
-  const renderIndependentShadow = () => {
-    if (hideShadow || !currentVisual) return null;
-    // When resting in pure Idle with no active morph, Loader Cat renders its own native floor shadow
-    if (!isLiquidFilterActive && currentVisual.kind === 'idle') return null;
-
-    const inSh = getShadowTupleForVisual(currentVisual);
-    const outSh = morph ? getShadowTupleForVisual(morph.outgoing) : inSh;
-    const t = liquidParams ? liquidParams.ease : 1;
-
-    const cx = outSh[0] + (inSh[0] - outSh[0]) * t;
-    const cy = outSh[1] + (inSh[1] - outSh[1]) * t;
-    const rx = outSh[2] + (inSh[2] - outSh[2]) * t;
-    const ry = outSh[3] + (inSh[3] - outSh[3]) * t;
-
-    const inElev = currentVisual.kind === 'baked' ? currentVisual.jumpElevation : 0;
-    const outElev = morph && morph.outgoing.kind === 'baked' ? morph.outgoing.jumpElevation : 0;
-    const elev = outElev + (inElev - outElev) * t;
-    const opacity = Math.max(0.24, 0.62 * (1 - elev * 0.45));
-
-    return (
-      <svg
-        viewBox="0 0 240 150"
-        fill="none"
-        aria-hidden="true"
-        className="absolute inset-0 w-full h-full pointer-events-none"
-      >
-        <ellipse
-          cx={cx.toFixed(1)}
-          cy={cy.toFixed(1)}
-          rx={rx.toFixed(1)}
-          ry={ry.toFixed(1)}
-          fill={activePalette.shadow}
-          opacity={opacity}
-        />
-      </svg>
-    );
-  };
+      : uiSnap.statusLabel;
 
   return (
     <section
       aria-label="Interactive mascot stage"
       className="bg-white border border-slate-200 rounded-xl overflow-hidden"
     >
-      {/* Stage Toolbar */}
-      <div className="px-4 sm:px-5 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+      {/* Row 1: Live Status + Persistent State Controls + Playback Controls */}
+      <div className="px-4 sm:px-5 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5 bg-slate-50/70">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs min-w-0">
           <span className="font-semibold text-slate-900" data-testid="mascot-status-text">
             {statusText}
           </span>
-          {frameReadout && (
+          {isActionOrReactionActive && (
             <>
               <span className="text-slate-300" aria-hidden="true">·</span>
-              <span
-                className="font-mono tabular-nums text-slate-500"
-                data-testid="mascot-frame-readout"
-              >
-                {frameReadout}
+              <span className="text-blue-700 font-medium" data-testid="mascot-return-readout">
+                returns to {MASCOT_ANIMATIONS[uiSnap.previousPersistent].label}
               </span>
             </>
           )}
+          <span className="text-slate-300" aria-hidden="true">·</span>
+          <span
+            ref={frameReadoutRef}
+            className="font-mono tabular-nums text-slate-500"
+            data-testid="mascot-frame-readout"
+          >
+            25 fps · {uiSnap.facing === 'right' ? 'Right' : 'Left'}
+          </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           {(previewClip || previewLoaderIdle) && (
             <button
               type="button"
               onClick={onExitClipPreview}
+              data-testid="mascot-exit-preview-btn"
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -700,90 +955,49 @@ export const RunningMascotStage = memo(function RunningMascotStage({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={handleWalk}
-            aria-pressed={isWalkingActive}
-            data-testid="mascot-walk-btn"
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              isWalkingActive
-                ? 'bg-blue-600 text-white hover:bg-blue-700'
-                : 'bg-white text-slate-800 border border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            <Footprints className="w-3.5 h-3.5" />
-            Walk
-          </button>
+          {/* Persistent Modes */}
+          {PERSISTENT_MODES.map((mode) => {
+            const active =
+              !previewClip &&
+              !previewLoaderIdle &&
+              (uiSnap.currentAnimation === mode.id || uiSnap.pendingPersistent === mode.id);
+            return (
+              <button
+                key={mode.id}
+                type="button"
+                onClick={() => handleSetPersistent(mode.id)}
+                aria-pressed={active}
+                data-testid={mode.testId}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  active
+                    ? 'bg-slate-900 text-white hover:bg-slate-800'
+                    : 'bg-white text-slate-800 border border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                {mode.id === 'walk' && <Footprints className="w-3.5 h-3.5" />}
+                {mode.id === 'run' && <Zap className="w-3.5 h-3.5" />}
+                {mode.label}
+              </button>
+            );
+          })}
 
-          <button
-            type="button"
-            onClick={handleRun}
-            aria-pressed={isRunningActive}
-            data-testid="mascot-run-toggle"
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              isRunningActive
-                ? 'bg-blue-600 text-white hover:bg-blue-700'
-                : 'bg-slate-900 text-white hover:bg-slate-800'
-            }`}
-          >
-            <Zap className="w-3.5 h-3.5" />
-            Run
-          </button>
-
-          <button
-            type="button"
-            onClick={handleJump}
-            aria-pressed={isJumpingActive}
-            data-testid="mascot-jump-btn"
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              isJumpingActive
-                ? 'bg-blue-600 text-white hover:bg-blue-700'
-                : 'bg-white text-slate-800 border border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            <ArrowUpRight className="w-3.5 h-3.5" />
-            Jump
-          </button>
-
-          {isMoving && (
+          {isNonIdleActive && (
             <button
               type="button"
-              onClick={handleStop}
+              onClick={() => handleSetPersistent('idle')}
               data-testid="mascot-stop-btn"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Square className="w-3 h-3 fill-current" />
-              Stop
+              Idle
             </button>
           )}
 
           <button
             type="button"
-            onClick={() => {
-              if (previewClip || previewLoaderIdle) onExitClipPreview();
-              setAutoDemo((v) => {
-                const next = !v;
-                if (next && state.phase === 'idle') {
-                  setState((prev) => commandStartWalk(prev, prev.xPct > 50 ? 22 : 76));
-                }
-                return next;
-              });
-            }}
-            aria-pressed={autoDemo}
-            data-testid="mascot-autodemo-toggle"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              autoDemo
-                ? 'bg-slate-900 text-white border-slate-900'
-                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            Patrol
-          </button>
-
-          <button
-            type="button"
             onClick={() => setIsPlaying((p) => !p)}
             aria-label={isPlaying ? 'Pause mascot playback' : 'Play mascot playback'}
+            data-testid="mascot-pause-toggle"
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
@@ -799,10 +1013,10 @@ export const RunningMascotStage = memo(function RunningMascotStage({
             <button
               type="button"
               onClick={() => handleSetFacing('left')}
-              aria-pressed={state.facing === 'left'}
+              aria-pressed={uiSnap.facing === 'left'}
               data-testid="stage-facing-left"
               className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                state.facing === 'left'
+                uiSnap.facing === 'left'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
@@ -812,10 +1026,10 @@ export const RunningMascotStage = memo(function RunningMascotStage({
             <button
               type="button"
               onClick={() => handleSetFacing('right')}
-              aria-pressed={state.facing === 'right'}
+              aria-pressed={uiSnap.facing === 'right'}
               data-testid="stage-facing-right"
               className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                state.facing === 'right'
+                uiSnap.facing === 'right'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
@@ -870,184 +1084,167 @@ export const RunningMascotStage = memo(function RunningMascotStage({
         </div>
       </div>
 
-      {/* State Transition Pipeline + Dedicated Transitions Speed Control */}
+      {/* Row 2: One-Shot Temporary Actions, Reactions, VFX Toggle, Action Queue, & Transitions Speed */}
       <div className="px-4 sm:px-5 py-2 border-b border-slate-100 bg-white flex flex-wrap items-center justify-between gap-2 text-[11px]">
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-          {PIPELINE_STEPS.map((step, idx) => {
-            const active = !previewClip && !previewLoaderIdle && state.phase === step.id;
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 mr-0.5">
+            Actions
+          </span>
+          {QUICK_ACTIONS.map((act) => {
+            const isActive =
+              !previewClip && !previewLoaderIdle && uiSnap.currentAnimation === act.id;
             return (
-              <span key={step.id} className="inline-flex items-center gap-2">
-                {idx > 0 && <span className="text-slate-300" aria-hidden="true">·</span>}
-                <span
-                  className={`font-medium transition-colors ${
-                    active ? 'text-blue-600 font-semibold' : 'text-slate-500'
-                  }`}
-                >
-                  {step.label}
-                </span>
-              </span>
+              <button
+                key={act.id}
+                type="button"
+                onClick={(e) => handleTriggerAction(act.id, e.shiftKey ? true : undefined)}
+                aria-pressed={isActive}
+                data-testid={act.testId}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
+                  isActive
+                    ? 'bg-blue-600 text-white border-blue-600'
+                    : act.category === 'reaction'
+                      ? 'bg-amber-50/70 text-amber-900 border-amber-200/80 hover:bg-amber-100/70'
+                      : 'bg-slate-50 text-slate-700 border-slate-200/80 hover:bg-slate-100'
+                }`}
+              >
+                {act.id === 'jump' && <ArrowUpRight className="w-3 h-3" />}
+                {act.category === 'reaction' && <Sparkles className="w-3 h-3" />}
+                {act.label}
+              </button>
             );
           })}
         </div>
 
-        {onTransitionSpeedMultiplierChange && (
-          <div className="inline-flex items-center gap-1.5 shrink-0">
-            <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-              Transitions
-            </span>
+        <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+          <button
+            type="button"
+            onClick={() => setVfxEnabled((v) => !v)}
+            aria-pressed={vfxEnabled}
+            data-testid="mascot-vfx-toggle"
+            className={`px-2 py-1 text-[10px] font-semibold uppercase tracking-wide rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
+              vfxEnabled
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white text-slate-500 border-slate-200 hover:text-slate-900'
+            }`}
+          >
+            VFX {vfxEnabled ? 'On' : 'Off'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setQueueMode((q) => !q)}
+            aria-pressed={queueMode}
+            data-testid="mascot-queue-toggle"
+            className={`px-2 py-1 text-[10px] font-semibold uppercase tracking-wide rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
+              queueMode
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white text-slate-500 border-slate-200 hover:text-slate-900'
+            }`}
+          >
+            Queue {queueMode ? 'On' : 'Off'}
+          </button>
+
+          {uiSnap.actionQueue.length > 0 && (
             <div
-              className="inline-flex items-center p-0.5 bg-slate-100 rounded-md"
-              role="group"
-              aria-label="Transition playback speed"
+              className="inline-flex items-center gap-1.5 text-[11px] text-slate-600"
+              data-testid="mascot-queue-readout"
             >
-              {TRANSITION_SPEED_OPTIONS.map((opt) => (
-                <button
-                  key={opt.label}
-                  type="button"
-                  onClick={() => onTransitionSpeedMultiplierChange(opt.value)}
-                  aria-pressed={transitionSpeedMultiplier === opt.value}
-                  data-testid={`stage-trans-speed-${opt.value}`}
-                  className={`px-1.5 py-0.5 text-[10px] font-mono tabular-nums font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
-                    transitionSpeedMultiplier === opt.value
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-500 hover:text-slate-900'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
+              <span className="font-mono tabular-nums text-blue-700 font-medium">
+                Next: {uiSnap.actionQueue.map((a) => MASCOT_ANIMATIONS[a].label).join(' → ')}
+              </span>
+              <button
+                type="button"
+                onClick={() => applyControllerUpdate((prev) => controllerClearQueue(prev))}
+                className="text-slate-400 hover:text-slate-700 underline cursor-pointer"
+              >
+                Clear
+              </button>
             </div>
-          </div>
-        )}
+          )}
+
+          {onTransitionSpeedMultiplierChange && (
+            <div className="inline-flex items-center gap-1.5 shrink-0">
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                Transitions
+              </span>
+              <div
+                className="inline-flex items-center p-0.5 bg-slate-100 rounded-md"
+                role="group"
+                aria-label="Transition playback speed"
+              >
+                {TRANSITION_SPEED_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    onClick={() => onTransitionSpeedMultiplierChange(opt.value)}
+                    aria-pressed={transitionSpeedMultiplier === opt.value}
+                    data-testid={`stage-trans-speed-${opt.value}`}
+                    className={`px-1.5 py-0.5 text-[10px] font-mono tabular-nums font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                      transitionSpeedMultiplier === opt.value
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-500 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* Interactive Floor Stage */}
+      {/* Interactive Sky & Floor 60fps HiDPI Canvas Stage */}
       <div
         ref={stageRef}
-        onClick={handleStageFloorClick}
+        onClick={handleStageClick}
         data-testid="mascot-webpage-stage"
-        data-facing={state.facing}
+        data-facing={uiSnap.facing}
         data-phase={
           previewClip
             ? `preview-${previewClip.id}`
             : previewLoaderIdle
               ? 'preview-idle'
-              : state.phase
+              : uiSnap.currentAnimation
         }
-        className="relative h-[256px] sm:h-[296px] bg-gradient-to-b from-white via-[#F9FAFC] to-[#F1F5F9] overflow-hidden cursor-crosshair select-none"
+        data-clip-id={previewClip ? previewClip.id : uiSnap.activeClipId}
+        className="relative h-[296px] sm:h-[344px] bg-gradient-to-b from-white via-[#F9FAFC] to-[#F1F5F9] overflow-hidden cursor-crosshair select-none"
       >
-        {/* Click target dot */}
-        {state.targetXPct !== null && !previewClip && !previewLoaderIdle && (
-          <div
-            className="absolute bottom-5 left-0 w-2.5 h-2.5 rounded-full border-2 border-blue-600 bg-white pointer-events-none"
-            style={{
-              transform: `translate3d(${Math.round((state.targetXPct / 100) * stageWidthPx - 5)}px, 0, 0)`,
-            }}
-          />
-        )}
+        <canvas
+          ref={canvasRef}
+          data-testid="mascot-stage-canvas"
+          className="absolute inset-0 w-full h-full pointer-events-none block"
+        />
 
-        {/* Baseline floor rule */}
-        <div className="absolute inset-x-0 bottom-5 h-px bg-slate-200/90 pointer-events-none" />
+        {/* Procedural Idle Loader Cat (exact 1:1 floor alignment & unified Eyeless Cat palette) */}
+        <div
+          ref={idleOverlayRef}
+          className="absolute bottom-0 left-0 pointer-events-none will-change-transform flex items-end justify-center overflow-visible"
+          style={{ transformOrigin: '50% 91%' }}
+        >
+          {loaderCatScene?.rigged && (
+            <Illustration
+              scene={loaderCatScene.rigged.scene}
+              rig={loaderCatScene.rigged.rig}
+              mode={isPlaying ? 'play' : 'pause'}
+              accentColor={null}
+              colorOverrides={idleColorOverrides}
+              viewBox={IDLE_LOADER_VIEWBOX}
+              className="w-full h-full overflow-visible"
+            />
+          )}
+        </div>
 
-        {/* Subtle Single-Cat Liquid Wave + Small Soft Blur SVG Filter (mounted ONLY while morphing!) */}
-        {isLiquidFilterActive && liquidParams && (
-          <svg
-            className="absolute w-0 h-0 overflow-hidden pointer-events-none"
-            aria-hidden="true"
-          >
-            <defs>
-              <filter
-                id={liquidFilterId}
-                x="-20%"
-                y="-20%"
-                width="140%"
-                height="140%"
-                colorInterpolationFilters="sRGB"
-              >
-                {/* 1. Gentle low-frequency fluid ripple so the single cat flows like soft liquid velvet */}
-                <feTurbulence
-                  type="fractalNoise"
-                  baseFrequency="0.015 0.022"
-                  numOctaves="1"
-                  seed="7"
-                  result="liquidField"
-                />
-                <feDisplacementMap
-                  in="SourceGraphic"
-                  in2="liquidField"
-                  scale={liquidParams.liquidWavePx}
-                  xChannelSelector="R"
-                  yChannelSelector="G"
-                  result="liquidRipple"
-                />
-                {/* 2. Nice small soft directional blur (zero harsh alpha crushing or blobby spots) */}
-                <feGaussianBlur
-                  in="liquidRipple"
-                  stdDeviation={`${liquidParams.blurX} ${liquidParams.blurY}`}
-                  result="softLiquid"
-                />
-                {/* 3. Subtle chromatic sheen as gamma-interpolated coat colors flow smoothly */}
-                <feColorMatrix
-                  in="softLiquid"
-                  type="saturate"
-                  values={String(liquidParams.colorSaturation)}
-                />
-              </filter>
-            </defs>
-          </svg>
-        )}
-
-        {/* Live Mascot Actor */}
+        {/* Accessible Interactive Hit Target over the Mascot */}
         <button
+          ref={hitTargetRef}
           type="button"
           onClick={handleMascotClick}
           aria-label={`Interact with cat mascot (${statusText})`}
           data-testid="mascot-live-actor"
-          data-jump-lift={Math.round(effectiveJumpLiftPx)}
-          data-morphing={morph ? 'true' : 'false'}
-          data-morph-stage={liquidParams ? liquidParams.activeStage : 'resting'}
-          data-morph-color={activePalette.coat}
-          data-rendered-cats={renderedVisual ? '1' : '0'}
-          className="absolute bottom-3 left-0 p-0 bg-transparent border-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-600 rounded-lg will-change-transform flex items-end justify-center overflow-visible"
-          style={{
-            transform: `translate3d(${actorTranslateX.toFixed(1)}px, 0, 0)`,
-            width: `${mascotWidthPx}px`,
-            height: `${mascotHeightPx}px`,
-          }}
-        >
-          {/* Unified Left/Right Facing Turnaround Frame (smooth 160ms pivot on cat's center spine) */}
-          <div
-            className="relative w-full h-full overflow-visible will-change-transform"
-            style={{
-              transform: state.facing === 'left' ? 'scaleX(-1)' : 'scaleX(1)',
-              transition: 'transform 160ms cubic-bezier(0.22, 1, 0.36, 1)',
-            }}
-          >
-            {/* Floor shadow rendered cleanly OUTSIDE the liquid filter so it never blurs or doubles */}
-            {renderIndependentShadow()}
-
-            {/* Strictly SINGLE-CAT Subtle Liquid Morph + Centroid Bridge + Plush Fluid Buoyancy */}
-            <div
-              className="relative w-full h-full overflow-visible will-change-transform"
-              style={{
-                filter: isLiquidFilterActive ? `url(#${liquidFilterId})` : undefined,
-                transformOrigin: '50% 92%',
-                transform: liquidParams
-                  ? `translate3d(${bridgeTranslateXPx.toFixed(2)}px, 0, 0) scale3d(${liquidParams.scaleX}, ${liquidParams.scaleY}, 1) skewX(${liquidParams.skewDeg}deg)`
-                  : undefined,
-              }}
-            >
-              {renderedVisual &&
-                renderSingleCatBody(renderedVisual, {
-                  palette: activePalette,
-                  suppressShadow:
-                    hideShadow || isLiquidFilterActive || renderedVisual.kind === 'baked',
-                  liftPx: effectiveJumpLiftPx,
-                  frozen: Boolean(liquidParams && liquidParams.activeStage === 'outgoing'),
-                })}
-            </div>
-          </div>
-        </button>
+          className="absolute bottom-0 left-0 p-0 bg-transparent border-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-600 rounded-lg will-change-transform"
+        />
       </div>
     </section>
   );

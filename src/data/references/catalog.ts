@@ -1,5 +1,5 @@
 import type { MedicalScene, SceneCategory } from '../../types/medicalSvg';
-import { compileLottieToMedicalScene, type LottieDocument } from '../../engine/compileLottieToRig';
+import type { LottieDocument } from '../../engine/compileLottieToRig';
 
 export interface ReferencePackEntry {
   id: string;
@@ -162,7 +162,10 @@ export async function loadReferencePackScene(id: string): Promise<MedicalScene> 
     if (!entry.assetPath) {
       throw new Error(`Missing asset path for ${id}`);
     }
-    const resp = await fetch(entry.assetPath);
+    const [resp, { compileLottieToMedicalScene }] = await Promise.all([
+      fetch(entry.assetPath),
+      import('../../engine/compileLottieToRig'),
+    ]);
     if (!resp.ok) {
       throw new Error(`Could not load vector reference (${resp.status})`);
     }

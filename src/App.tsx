@@ -4,11 +4,8 @@ import {
   loadReferencePackScene,
   REFERENCE_PACK_CATALOG,
 } from './data/references/catalog';
-import { compileStandaloneSvg, DEFAULT_STUDIO_CONFIG } from './utils/svgEngine';
+import { MascotLabView } from './components/MascotLabView';
 
-const MascotLabView = lazy(() =>
-  import('./components/MascotLabView').then((m) => ({ default: m.MascotLabView })),
-);
 const GalleryView = lazy(() =>
   import('./components/GalleryView').then((m) => ({ default: m.GalleryView })),
 );
@@ -18,6 +15,20 @@ const ReferencesView = lazy(() =>
 const StudioView = lazy(() =>
   import('./components/StudioView').then((m) => ({ default: m.StudioView })),
 );
+
+const INITIAL_STUDIO_CONFIG: StudioConfig = {
+  style: 'soft-clinical',
+  primaryColor: null,
+  backgroundMode: 'detailed',
+  showCallouts: true,
+  showParticles: true,
+  showGrid: false,
+  isPlaying: true,
+  playMode: 'play',
+  intensity: 0.55,
+  showRig: false,
+  speed: 1,
+};
 
 const STORAGE_KEY_AI_SCENES = 'medvector.riggedAiScenes.v2';
 const BUILTIN_JSON_IDS = new Set(REFERENCE_PACK_CATALOG.map((entry) => entry.id));
@@ -63,7 +74,7 @@ export default function App() {
   const [route, setRoute] = useState<ActiveRoute>('mascot');
   const [studioRightTab, setStudioRightTab] = useState<'ai' | 'code'>('ai');
   const [selectedSceneId, setSelectedSceneId] = useState<string>('fever-bed-rigged');
-  const [config, setConfig] = useState<StudioConfig>(DEFAULT_STUDIO_CONFIG);
+  const [config, setConfig] = useState<StudioConfig>(INITIAL_STUDIO_CONFIG);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const mascotExportRef = useRef<(() => void) | null>(null);
   const libraryHydratedRef = useRef(false);
@@ -86,28 +97,36 @@ export default function App() {
     let cancelled = false;
 
     async function hydrateSceneLibrary() {
-      const [scenesMod, refResults] = await Promise.all([
-        import('./data/scenes'),
-        Promise.allSettled(
-          REFERENCE_PACK_CATALOG.map(async (entry) => {
-            const scene = await loadReferencePackScene(entry.id);
-            return { ...scene, isAiGenerated: false };
-          }),
-        ),
-      ]);
-      if (cancelled) return;
+      // Load built-in scenes immediately without blocking on reference Lottie compilation
+      import('./data/scenes')
+        .then((scenesMod) => {
+          if (cancelled) return;
+          setBuiltInScenes(scenesMod.BUILT_IN_SCENES);
+          setSelectedSceneId((curr) => curr || scenesMod.BUILT_IN_SCENES[0]?.id || 'fever-bed-rigged');
+        })
+        .catch(() => {});
 
-      setBuiltInScenes(scenesMod.BUILT_IN_SCENES);
-      setSelectedSceneId((curr) => curr || scenesMod.BUILT_IN_SCENES[0]?.id || 'fever-bed-rigged');
-
-      const loaded: MedicalScene[] = [];
-      for (const r of refResults) {
-        if (r.status === 'fulfilled') {
-          loaded.push(r.value);
-        }
+      // Progressively hydrate each reference scene as soon as it resolves
+      for (const entry of REFERENCE_PACK_CATALOG) {
+        loadReferencePackScene(entry.id)
+          .then((scene) => {
+            if (cancelled) return;
+            const normalized = { ...scene, isAiGenerated: false };
+            setJsonGalleryScenes((prev) =>
+              prev.some((s) => s.id === normalized.id) ? prev : [...prev, normalized],
+            );
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (cancelled) return;
+            setLoadingJsonIds((prev) => {
+              if (!prev.has(entry.id)) return prev;
+              const next = new Set(prev);
+              next.delete(entry.id);
+              return next;
+            });
+          });
       }
-      setJsonGalleryScenes(loaded);
-      setLoadingJsonIds(new Set());
     }
 
     hydrateSceneLibrary();
@@ -167,7 +186,8 @@ export default function App() {
   );
 
   const handleDownloadScene = useCallback(
-    (scene: MedicalScene) => {
+    async (scene: MedicalScene) => {
+      const { compileStandaloneSvg } = await import('./utils/svgEngine');
       const svg = compileStandaloneSvg(scene, config, { staticExport: false });
       handleDownloadFile(`${scene.id}-animated.svg`, svg, 'image/svg+xml;charset=utf-8');
     },
@@ -176,6 +196,7 @@ export default function App() {
 
   const handleCopyScene = useCallback(
     async (scene: MedicalScene) => {
+      const { compileStandaloneSvg } = await import('./utils/svgEngine');
       const svg = compileStandaloneSvg(scene, config, { staticExport: false });
       try {
         await navigator.clipboard.writeText(svg);
