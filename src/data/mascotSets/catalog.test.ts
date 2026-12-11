@@ -18,8 +18,8 @@ import {
 } from './catalog';
 import { ALL_LOCOMOTION_CLIPS } from './runningSet';
 
-test('hero manifest covers all 56 baked Eyeless Cat clips across 8 families with intact hero vectors', () => {
-  assert.equal(MASCOT_CLIP_SUMMARIES.length, 56);
+test('hero manifest covers all 62 baked Eyeless Cat clips across 8 families with intact hero vectors', () => {
+  assert.equal(MASCOT_CLIP_SUMMARIES.length, 62);
 
   const groupedTotal =
     IDLE_SET_SUMMARIES.length +
@@ -159,7 +159,13 @@ test('lazy clip loaders hydrate core locomotion sets and all new CaffeineIV/myC4
   assert.equal(walkPivot.frames.length, 20);
   assert.equal(runPivot.frames.length, 20);
   assert.equal(headTiltCurious.frames.length, 16);
-  assert.equal(happyPurr.frames.length, 18);
+  assert.equal(happyPurr.frames.length, 24);
+  assert.equal(happyPurr.palette.prop, '#C8704B');
+  assert.equal(
+    happyPurr.frames.filter((f) => Boolean(f.prop && f.prop.length > 20)).length,
+    24,
+    'Expected terracotta kneading cushion and purr waves prop on all 24 happyPurr frames',
+  );
   assert.equal(bellyRub.frames.length, 26);
   assert.equal(cozyReading.frames.length, 16);
   assert.equal(cozyReading.palette.prop, '#C8704B');
@@ -172,6 +178,33 @@ test('lazy clip loaders hydrate core locomotion sets and all new CaffeineIV/myC4
     Array.isArray(stretching.poseHolds) && stretching.poseHolds.length >= 2,
     'Expected relieving poseHolds on cat-stretching for High-Arch and Deep Front-Bow poses',
   );
+
+  // Verify the 6 expressive 30fps emote & dance clips load cleanly at 30fps with expected frame counts
+  const [crying, annoyed, laughing, confused, happyHappy, nyaDance] = await Promise.all([
+    loadMascotClip('cat-crying'),
+    loadMascotClip('cat-annoyed'),
+    loadMascotClip('cat-laughing'),
+    loadMascotClip('cat-confused-meow'),
+    loadMascotClip('cat-happy-happy'),
+    loadMascotClip('cat-nya-dance'),
+  ]);
+  const expectedCounts = new Map([
+    [crying.id, 30],
+    [annoyed.id, 48],
+    [laughing.id, 60],
+    [confused.id, 60],
+    [happyHappy.id, 30],
+    [nyaDance.id, 30],
+  ]);
+  for (const emoteClip of [crying, annoyed, laughing, confused, happyHappy, nyaDance]) {
+    assert.equal(
+      emoteClip.frames.length,
+      expectedCounts.get(emoteClip.id),
+      `Expected ${expectedCounts.get(emoteClip.id)} frames for ${emoteClip.id}`,
+    );
+    assert.equal(emoteClip.fps, 30, `Expected 30 fps for ${emoteClip.id}`);
+    assert.ok(emoteClip.palette.prop, `Expected expressive accent prop color on ${emoteClip.id}`);
+  }
 
   // Verify grounded positional stability (zero vertical paw-to-floor drift AND rock-solid shadow lock) on Curious & Happy Purr
   const measurePawFloorStability = (

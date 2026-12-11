@@ -215,6 +215,12 @@ export function MascotLabView({
         'cat-pouncing',
         'cat-idle-sneeze-shake',
         'cat-idle-to-startled-jump',
+        'cat-crying',
+        'cat-annoyed',
+        'cat-laughing',
+        'cat-confused-meow',
+        'cat-happy-happy',
+        'cat-nya-dance',
       ],
       // Batch 2: Full jump & landing pipeline
       [

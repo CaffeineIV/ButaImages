@@ -351,6 +351,42 @@ export const MASCOT_ANIMATIONS: Readonly<Record<MascotAnimationName, MascotAnima
     moveSpeedPx: 0,
     hoverLiftPx: 76,
   },
+  laughing: {
+    name: 'laughing',
+    label: 'Laughing Hard',
+    category: 'temporary',
+    clipId: 'cat-laughing',
+    priority: 4,
+    interruptible: true,
+    moveSpeedPx: 0,
+  },
+  confused: {
+    name: 'confused',
+    label: 'Confused Meow',
+    category: 'temporary',
+    clipId: 'cat-confused-meow',
+    priority: 3,
+    interruptible: true,
+    moveSpeedPx: 0,
+  },
+  'happy-happy': {
+    name: 'happy-happy',
+    label: 'Happy Happy Bounce',
+    category: 'temporary',
+    clipId: 'cat-happy-happy',
+    priority: 4,
+    interruptible: true,
+    moveSpeedPx: 0,
+  },
+  'nya-dance': {
+    name: 'nya-dance',
+    label: 'Nya Cat Dance',
+    category: 'temporary',
+    clipId: 'cat-nya-dance',
+    priority: 4,
+    interruptible: true,
+    moveSpeedPx: 0,
+  },
 
   // ── REACTIONS (higher priority expressive bursts that return to previous persistent state) ──
   'sneeze-shake': {
@@ -370,6 +406,24 @@ export const MASCOT_ANIMATIONS: Readonly<Record<MascotAnimationName, MascotAnima
     priority: 5,
     interruptible: false,
     moveSpeedPx: 34,
+  },
+  crying: {
+    name: 'crying',
+    label: 'Crying Sad Sob',
+    category: 'reaction',
+    clipId: 'cat-crying',
+    priority: 4,
+    interruptible: true,
+    moveSpeedPx: 0,
+  },
+  annoyed: {
+    name: 'annoyed',
+    label: 'Annoyed Grumpy Puff',
+    category: 'reaction',
+    clipId: 'cat-annoyed',
+    priority: 4,
+    interruptible: true,
+    moveSpeedPx: 0,
   },
 };
 
@@ -406,11 +460,17 @@ export const TEMPORARY_ACTION_LIST: TemporaryActionName[] = [
   'float-twirl',
   'idle-point',
   'float-point',
+  'laughing',
+  'confused',
+  'happy-happy',
+  'nya-dance',
 ];
 
 export const REACTION_ANIMATION_LIST: ReactionAnimationName[] = [
   'sneeze-shake',
   'startled-jump',
+  'crying',
+  'annoyed',
 ];
 
 export function isFloatAnimation(name: MascotAnimationName): boolean {
@@ -768,6 +828,12 @@ export function resolveActionClipChain(
     curious: { startFrac: 0.0, endFrac: 1.0, count: 3, pingPong: false },
     purr: { startFrac: 0.0, endFrac: 1.0, count: 4, pingPong: false },
     study: { startFrac: 0.0, endFrac: 1.0, count: 3, pingPong: false },
+    crying: { startFrac: 0.0, endFrac: 1.0, count: 2, pingPong: false },
+    annoyed: { startFrac: 0.0, endFrac: 1.0, count: 2, pingPong: false },
+    laughing: { startFrac: 0.0, endFrac: 1.0, count: 2, pingPong: false },
+    confused: { startFrac: 0.0, endFrac: 1.0, count: 2, pingPong: false },
+    'happy-happy': { startFrac: 0.0, endFrac: 1.0, count: 2, pingPong: false },
+    'nya-dance': { startFrac: 0.0, endFrac: 1.0, count: 2, pingPong: false },
   };
 
   const def = MASCOT_ANIMATIONS[action];

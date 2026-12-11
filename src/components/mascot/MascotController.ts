@@ -928,7 +928,16 @@ function computeStepLiftPx(
       const pop = u > 0.12 && u < 0.76 ? 4 * ((u - 0.12) / 0.64) * (1 - (u - 0.12) / 0.64) * 30 : 0;
       return Math.max(38, baseAirLift + airborneHoverBob + pop);
     }
-    if (currentAnimation === 'sneeze-shake' || currentAnimation === 'stretch') {
+    if (
+      currentAnimation === 'sneeze-shake' ||
+      currentAnimation === 'stretch' ||
+      currentAnimation === 'crying' ||
+      currentAnimation === 'annoyed' ||
+      currentAnimation === 'laughing' ||
+      currentAnimation === 'confused' ||
+      currentAnimation === 'happy-happy' ||
+      currentAnimation === 'nya-dance'
+    ) {
       return Math.max(36, baseAirLift + airborneHoverBob);
     }
   }
@@ -2343,6 +2352,7 @@ const FLOATING_CLICK_CYCLE: ReadonlyArray<'float-twirl' | 'fly-away' | 'float-fr
 
 const GROUNDED_CLICK_CYCLE: ReadonlyArray<TemporaryActionName | ReactionAnimationName> = [
   'purr',
+  'annoyed',
   'belly-rub',
   'curious',
   'bat-sway',

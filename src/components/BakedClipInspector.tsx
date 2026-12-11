@@ -455,6 +455,26 @@ export function BakedClipInspector({
     );
   };
 
+  const handleExportVectorSheet = async (resolution: '4k' | '8k') => {
+    const { exportClipAsVectorSpriteSheetSvg } = await import('../engine/animationSetBaker');
+    const svg = exportClipAsVectorSpriteSheetSvg(clip, {
+      resolution,
+      coatColor,
+      hideShadow,
+      flipX: exportFacing === 'left',
+      disabledFrames: tuning.disabledFrames,
+    });
+    const dims = resolution === '8k' ? '7680x4320' : '3840x2160';
+    onDownloadFile(
+      `${clip.id}-${resolution}-${dims}-${enabledFrames.length}f-sheet.svg`,
+      svg,
+      'image/svg+xml;charset=utf-8',
+    );
+    onShowToast(
+      `Exported ${resolution.toUpperCase()} (${dims}) sheet · ${enabledFrames.length}f`,
+    );
+  };
+
   const hasDisabled = tuning.disabledFrames.length > 0;
   const hasCuratedDefault = Boolean(defaultTuning && defaultTuning.disabledFrames.length > 0);
   const sheetHeading = hasDisabled
@@ -724,6 +744,27 @@ export function BakedClipInspector({
             >
               <Wand2 className="w-3.5 h-3.5" />
               Open in Studio
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => handleExportVectorSheet('4k')}
+              data-testid="inspector-export-4k-sheet"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              4K Sheet (.svg)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleExportVectorSheet('8k')}
+              data-testid="inspector-export-8k-sheet"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              8K Sheet (.svg)
             </button>
           </div>
 

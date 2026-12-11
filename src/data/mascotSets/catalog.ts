@@ -127,7 +127,7 @@ const CLIP_IMPORTERS: Record<string, () => Promise<{ default: unknown }>> = {
   'cat-stealth-to-idle': () => import('./stealthToIdle.json'),
   'cat-stealth-to-pouncing': () => import('./stealthToPouncing.json'),
 
-  // Actions family (7 clips)
+  // Actions family (9 clips)
   'cat-grooming': () => import('./grooming.json'),
   'cat-hopping': () => import('./hopping.json'),
   'cat-playing-yarn-ball': () => import('./playingWithYarnBall.json'),
@@ -135,6 +135,14 @@ const CLIP_IMPORTERS: Record<string, () => Promise<{ default: unknown }>> = {
   'cat-pouncing': () => import('./pouncing.json'),
   'cat-rolling-over': () => import('./rollingOver.json'),
   'cat-stretching': () => import('./stretching.json'),
+  'cat-happy-happy': () => import('./happyHappy.json'),
+  'cat-nya-dance': () => import('./nyaDance.json'),
+
+  // Expressive 30fps Emotes (4 clips in idle group)
+  'cat-crying': () => import('./crying.json'),
+  'cat-annoyed': () => import('./annoyed.json'),
+  'cat-laughing': () => import('./laughing.json'),
+  'cat-confused-meow': () => import('./confusedMeow.json'),
 };
 
 export const ACTION_CLIP_IDS: Record<

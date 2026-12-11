@@ -122,6 +122,12 @@ const TEST_CLIPS: Record<string, BakedAnimationClip> = Object.fromEntries(
       ['cat-head-tilt-curious', makeClip('cat-head-tilt-curious', 16, 10)],
       ['cat-happy-purr', makeClip('cat-happy-purr', 18, 12)],
       ['cat-cozy-reading', makeClip('cat-cozy-reading', 16, 9)],
+      ['cat-crying', makeClip('cat-crying', 30, 30)],
+      ['cat-annoyed', makeClip('cat-annoyed', 30, 30)],
+      ['cat-laughing', makeClip('cat-laughing', 30, 30)],
+      ['cat-confused-meow', makeClip('cat-confused-meow', 30, 30)],
+      ['cat-happy-happy', makeClip('cat-happy-happy', 30, 30)],
+      ['cat-nya-dance', makeClip('cat-nya-dance', 30, 30)],
     ]),
 );
 
@@ -1100,6 +1106,47 @@ test('Float Walk (Front) (float-walk-front) is strictly airborne, starts seamles
   const req = getRequiredClipIdsForCommand('float-walk-front', 'float');
   assert.ok(req.includes('cat-walk-front-small'));
   assert.ok(req.includes('cat-float-walk-to-front'));
+});
+
+test('30fps emote & dance actions (crying, annoyed, laughing, confused, happy-happy, nya-dance) loop smoothly and trigger annoyed on grounded clicks', () => {
+  const emotes: Array<'crying' | 'annoyed' | 'laughing' | 'confused' | 'happy-happy' | 'nya-dance'> = [
+    'crying',
+    'annoyed',
+    'laughing',
+    'confused',
+    'happy-happy',
+    'nya-dance',
+  ];
+
+  for (const emote of emotes) {
+    const start = createInitialMascotControllerState('idle');
+    const res = controllerPlayAction(start, emote);
+    assert.equal(res.started, true, `Emote ${emote} should start cleanly`);
+    assert.equal(res.state.currentAnimation, emote);
+    assert.ok(res.state.activeClipId.startsWith('cat-'));
+
+    const done = advanceUntil(res.state, (s) => s.currentAnimation === 'idle' && !s.activeTransition, 200);
+    assert.equal(done.state.currentAnimation, 'idle', `Emote ${emote} should return smoothly to idle`);
+    assert.equal(done.state.activeClipId, IDLE_LOADER_CLIP_ID);
+  }
+
+  // Verify clicking a grounded cat includes 'annoyed' reaction in its rotation
+  const grounded = {
+    currentAnimation: 'idle' as const,
+    pendingPersistent: null,
+    previousPersistent: 'idle' as const,
+    liftPx: 0,
+    xPct: 50,
+  };
+  let sawAnnoyedClick = false;
+  for (let i = 0; i < 12; i++) {
+    const pick = pickMascotClickResponse(grounded, i);
+    if (pick.kind === 'action' && pick.action === 'annoyed') {
+      sawAnnoyedClick = true;
+      break;
+    }
+  }
+  assert.equal(sawAnnoyedClick, true, 'Grounded cat click rotation must include annoyed reaction');
 });
 
 

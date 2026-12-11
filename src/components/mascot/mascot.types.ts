@@ -47,9 +47,13 @@ export type TemporaryActionName =
   | 'float-front-play'
   | 'float-twirl'
   | 'idle-point'
-  | 'float-point';
+  | 'float-point'
+  | 'laughing'
+  | 'confused'
+  | 'happy-happy'
+  | 'nya-dance';
 
-export type ReactionAnimationName = 'sneeze-shake' | 'startled-jump';
+export type ReactionAnimationName = 'sneeze-shake' | 'startled-jump' | 'crying' | 'annoyed';
 
 export type MascotAnimationName =
   | PersistentAnimationName

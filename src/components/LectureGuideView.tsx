@@ -21,6 +21,8 @@ import { getCachedMascotClip, loadMascotClips } from '../data/mascotSets/catalog
 import { VectorSpriteAtlasCache, drawAtlasFrame } from '../engine/spriteAtlasEngine';
 import { SakugaVfxEngine } from '../engine/sakugaVfx';
 import { getPoseHoldRateMul } from './mascot/MascotController';
+import { Volume2, VolumeX } from './icons';
+import { catSfxEngine, mapLectureBreakToSfx } from '../utils/catSfxEngine';
 
 interface FloatingParticle {
   x: number;
@@ -404,6 +406,9 @@ export const LectureGuideView = memo(function LectureGuideView() {
   );
   const [uiSnap, setUiSnap] = useState<CompanionUiSnapshot>(() => toUiSnap(companionRef.current));
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+  const [sfxEnabled, setSfxEnabled] = useState(() => catSfxEngine.isEnabled());
+
+  useEffect(() => catSfxEngine.subscribe(setSfxEnabled), []);
 
   const pdfDeskRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -796,6 +801,7 @@ export const LectureGuideView = memo(function LectureGuideView() {
 
   const handleSelectHotspot = useCallback(
     (idx: number) => {
+      catSfxEngine.play('chirrup');
       const nextState = commandGoToHotspot(
         { ...companionRef.current, mode: 'guided' },
         currentPage,
@@ -818,6 +824,7 @@ export const LectureGuideView = memo(function LectureGuideView() {
 
   const handleModeChange = useCallback(
     (mode: CompanionMode) => {
+      catSfxEngine.play('click');
       const next: LectureCompanionState = {
         ...companionRef.current,
         mode,
@@ -831,6 +838,7 @@ export const LectureGuideView = memo(function LectureGuideView() {
   );
 
   const handleToggleAutoAdvance = useCallback(() => {
+    catSfxEngine.play('click');
     const next: LectureCompanionState = {
       ...companionRef.current,
       autoAdvance: !companionRef.current.autoAdvance,
@@ -841,6 +849,9 @@ export const LectureGuideView = memo(function LectureGuideView() {
 
   const handleBreak = useCallback(
     (kind: CompanionBreakKind) => {
+      const cue = mapLectureBreakToSfx(kind);
+      catSfxEngine.play(cue);
+      void catSfxEngine.prefetchGeminiSfx(cue);
       const next = commandCompanionBreak(companionRef.current, kind);
       companionRef.current = next;
       syncUi(next);
@@ -861,6 +872,20 @@ export const LectureGuideView = memo(function LectureGuideView() {
     const next = commandClickCat(companionRef.current);
     companionRef.current = next;
     syncUi(next);
+    const cue =
+      next.activity === 'react-purr' || next.activity === 'react-belly-rub'
+        ? 'purr'
+        : next.activity === 'react-curious'
+          ? 'curious'
+          : next.activity === 'react-startled'
+            ? 'startled'
+            : next.activity === 'react-float-play' ||
+                next.activity === 'react-float-stretch' ||
+                next.activity === 'react-float-twirl'
+              ? 'float'
+              : 'chirrup';
+    catSfxEngine.play(cue);
+    void catSfxEngine.prefetchGeminiSfx(cue);
   }, [syncUi]);
 
   const handleUploadNotes = useCallback(
@@ -1256,16 +1281,32 @@ export const LectureGuideView = memo(function LectureGuideView() {
 
           {/* Eyeless Cat Study-Buddy Controls */}
           <div className="rounded-xl bg-white border border-slate-200/90 p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-[12px] font-semibold uppercase tracking-wider text-slate-500">
-                Cat Companion Mode
-              </h3>
-              <div className="inline-flex p-0.5 rounded-md bg-slate-100 border border-slate-200/80">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-[12px] font-semibold uppercase tracking-wider text-slate-500 whitespace-nowrap">
+                  Cat Companion
+                </h3>
+                <button
+                  type="button"
+                  data-testid="lecture-sfx-toggle"
+                  aria-pressed={sfxEnabled}
+                  onClick={() => catSfxEngine.toggle()}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[10.5px] font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    sfxEnabled
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-500 border-slate-200 hover:text-slate-900'
+                  }`}
+                >
+                  {sfxEnabled ? <Volume2 className="w-3 h-3" /> : <VolumeX className="w-3 h-3" />}
+                  SFX {sfxEnabled ? 'On' : 'Off'}
+                </button>
+              </div>
+              <div className="grid grid-cols-2 p-0.5 rounded-lg bg-slate-100 border border-slate-200/80">
                 <button
                   type="button"
                   data-testid="lecture-mode-guided"
                   onClick={() => handleModeChange('guided')}
-                  className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer whitespace-nowrap ${
                     uiSnap.mode === 'guided'
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -1277,7 +1318,7 @@ export const LectureGuideView = memo(function LectureGuideView() {
                   type="button"
                   data-testid="lecture-mode-freeroam"
                   onClick={() => handleModeChange('free-roam')}
-                  className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer whitespace-nowrap ${
                     uiSnap.mode === 'free-roam'
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'

@@ -70,6 +70,118 @@ function createAiClient() {
   });
 }
 
+const ttsApiKey = process.env.GEMINI_API_KEY;
+const ttsAi = ttsApiKey
+  ? new GoogleGenAI({
+      apiKey: ttsApiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    })
+  : null;
+
+const CAT_SFX_PROMPTS: Record<string, { text: string; style: string; voice: 'Zephyr' | 'Kore' | 'Puck' }> = {
+  chirrup: {
+    text: '<breath> mrrp?',
+    style: 'Ultra-soft, warm, tiny kitten greeting trill, whispered and delicate, under 0.4 seconds',
+    voice: 'Zephyr',
+  },
+  purr: {
+    text: 'prrrrr... mmm...',
+    style: 'Very soft, low, cozy purring murmur, calm gentle ASMR warmth',
+    voice: 'Zephyr',
+  },
+  curious: {
+    text: 'mrrp? hmm?',
+    style: 'Soft, light inquisitive kitten chirp with gentle upward inflection',
+    voice: 'Zephyr',
+  },
+  book: {
+    text: '<breath> mmm.',
+    style: 'Tiny cozy content study sigh, ultra quiet and calm',
+    voice: 'Kore',
+  },
+  float: {
+    text: '<breath> ooh~',
+    style: 'Airy, dreamy, weightless tiny soft chime sigh',
+    voice: 'Zephyr',
+  },
+  hop: {
+    text: 'hup!',
+    style: 'Tiny playful soft breathy hop sound, light and delicate',
+    voice: 'Puck',
+  },
+  stretch: {
+    text: '<breath> mmm-ah~',
+    style: 'Soft, cozy relaxed yawn-stretch sigh',
+    voice: 'Zephyr',
+  },
+  nap: {
+    text: '<breath> zzz...',
+    style: 'Barely audible sleepy sigh, peaceful and gentle',
+    voice: 'Kore',
+  },
+  yarn: {
+    text: 'mew!',
+    style: 'Tiny soft playful mew pop, light pastel SaaS micro-interaction',
+    voice: 'Zephyr',
+  },
+  startled: {
+    text: '<gasp> meep!',
+    style: 'Tiny cute soft surprised mini-meep, never loud',
+    voice: 'Zephyr',
+  },
+  click: {
+    text: 'pip.',
+    style: 'Ultra-short crisp subtle soft vocal tick under 0.2 seconds',
+    voice: 'Zephyr',
+  },
+  crying: {
+    text: 'mewww... <sniffle> mrrw...',
+    style: 'Soft, delicate sad little kitten sob mew, empathetic and gentle, never grating',
+    voice: 'Zephyr',
+  },
+  annoyed: {
+    text: 'mrrrrgh! hmph.',
+    style: 'Short playful grumpy kitten huff-chirr, annoyed yet soft and charming',
+    voice: 'Puck',
+  },
+  laughing: {
+    text: 'mew-ha-ha! mrr-hehe!',
+    style: 'Bubbly playful chuckling kitten giggle trill, bright and expressive',
+    voice: 'Zephyr',
+  },
+  confused: {
+    text: 'mrrp? brrr-ew?',
+    style: 'Curious questioning upturned kitten warble with puzzled inflection',
+    voice: 'Zephyr',
+  },
+  happy: {
+    text: 'happy, happy, mew!',
+    style: 'Cheerful bouncy upbeat tiny happy chime vocalization, warm and bright',
+    voice: 'Zephyr',
+  },
+  nya: {
+    text: 'nya~ nya~!',
+    style: 'Playful crisp rhythmic two-beat nya dance vocalization, light and joyful',
+    voice: 'Zephyr',
+  },
+  'meow-soft': {
+    text: 'meow~',
+    style: 'Clean natural warm soft normal cat meow, under 0.6 seconds',
+    voice: 'Zephyr',
+  },
+  'meow-roll': {
+    text: 'meowrgh!',
+    style: 'Expressive trilled rolled normal cat meowrgh greeting, warm and clear',
+    voice: 'Puck',
+  },
+};
+const catSfxWavCache = new Map<string, string>();
+
 function listSemanticPaths(scene: SceneNode, maxPaths = 60): string[] {
   const paths: string[] = [];
   const walk = (n: SceneNode, depth: number) => {
@@ -1166,6 +1278,86 @@ Additional notes: ${typeof motionNotes === 'string' && motionNotes.trim() ? moti
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Audit failed.',
+      });
+    }
+  });
+
+  app.post('/api/v1/cat-sfx/generate', async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const kind = typeof body.kind === 'string' ? body.kind.trim() : '';
+    const promptSpec = CAT_SFX_PROMPTS[kind];
+    if (!promptSpec) {
+      res.status(400).json({ ok: false, error: 'Unsupported cat SFX kind.' });
+      return;
+    }
+
+    const activeTts =
+      ttsAi ??
+      (process.env.GEMINI_API_KEY
+        ? new GoogleGenAI({
+            apiKey: process.env.GEMINI_API_KEY,
+            apiVersion: 'v1beta',
+            httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+          })
+        : null);
+
+    if (!activeTts) {
+      res.status(503).json({
+        ok: false,
+        error: 'GEMINI_API_KEY is not configured in environment secrets.',
+      });
+      return;
+    }
+
+    const cachedWav = catSfxWavCache.get(kind);
+    if (cachedWav) {
+      res.json({ ok: true, kind, mimeType: 'audio/wav', base64Wav: cachedWav, cached: true });
+      return;
+    }
+
+    try {
+      const response = await activeTts.models.generateContent({
+        model: 'gemini-3.8-flash-tts',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: promptSpec.text,
+                speechMetadata: { style: promptSpec.style },
+              },
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: promptSpec.voice },
+            },
+          },
+        },
+      });
+
+      const base64Audio =
+        response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      if (!base64Audio) {
+        res.status(502).json({ ok: false, error: 'Gemini audio model returned no audio clip.' });
+        return;
+      }
+
+      catSfxWavCache.set(kind, base64Audio);
+      res.json({
+        ok: true,
+        kind,
+        mimeType: 'audio/wav',
+        base64Wav: base64Audio,
+        cached: false,
+      });
+    } catch (err: unknown) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to generate cat audio SFX.',
       });
     }
   });

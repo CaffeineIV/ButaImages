@@ -1872,3 +1872,89 @@ export function renderBakedFrameToSvgString(
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${clip.viewBox}" fill="none">\n${wrapped}\n</svg>`;
 }
+
+/**
+ * Exports all (or enabled) frames of a BakedAnimationClip as a resolution-independent
+ * 4K (3840×2160) or 8K (7680×4320) vector sprite sheet SVG laid out on an even grid.
+ */
+export function exportClipAsVectorSpriteSheetSvg(
+  clip: BakedAnimationClip,
+  options?: {
+    resolution?: '4k' | '8k';
+    cols?: number;
+    coatColor?: string | null;
+    hideShadow?: boolean;
+    flipX?: boolean;
+    disabledFrames?: readonly number[];
+  },
+): string {
+  const resolution = options?.resolution ?? '4k';
+  const sheetW = resolution === '8k' ? 7680 : 3840;
+  const sheetH = resolution === '8k' ? 4320 : 2160;
+
+  const disabledSet =
+    options?.disabledFrames && options.disabledFrames.length > 0
+      ? new Set(options.disabledFrames)
+      : null;
+  const filtered = disabledSet
+    ? clip.frames.filter((f) => !disabledSet.has(f.n))
+    : clip.frames;
+  const frames = filtered.length > 0 ? filtered : clip.frames.slice(0, 1);
+
+  if (frames.length === 0) {
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${sheetW}" height="${sheetH}" viewBox="0 0 ${sheetW} ${sheetH}" fill="none"></svg>`;
+  }
+
+  const cols =
+    options?.cols && options.cols > 0
+      ? options.cols
+      : frames.length <= 16
+        ? 4
+        : 6;
+  const rows = Math.max(1, Math.ceil(frames.length / cols));
+
+  const cellW = sheetW / cols;
+  const cellH = sheetH / rows;
+  const pad = Math.min(cellW, cellH) * 0.04;
+  const availW = Math.max(1, cellW - pad * 2);
+  const availH = Math.max(1, cellH - pad * 2);
+
+  const vw = Math.max(1, clip.viewWidth || 240);
+  const vh = Math.max(1, clip.viewHeight || 150);
+  const scale = Math.min(availW / vw, availH / vh);
+  const drawnW = vw * scale;
+  const drawnH = vh * scale;
+
+  const coatHex = options?.coatColor || clip.palette.coat;
+  const inkHex = options?.coatColor ? deriveInkFromCoatHex(options.coatColor) : clip.palette.ink;
+
+  const cellsSvg = frames
+    .map((f, idx) => {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const tx = col * cellW + (cellW - drawnW) / 2;
+      const ty = row * cellH + (cellH - drawnH) / 2;
+
+      const parts: string[] = [];
+      if (f.sh && !options?.hideShadow) {
+        parts.push(
+          `      <ellipse cx="${f.sh[0]}" cy="${f.sh[1]}" rx="${f.sh[2]}" ry="${f.sh[3]}" fill="${clip.palette.shadow}" opacity="0.62"/>`,
+        );
+      }
+      if (f.ink) parts.push(`      <path d="${f.ink}" fill="${inkHex}" fill-rule="evenodd"/>`);
+      if (f.coat) parts.push(`      <path d="${f.coat}" fill="${coatHex}" fill-rule="evenodd"/>`);
+      if (f.belly) parts.push(`      <path d="${f.belly}" fill="${clip.palette.belly}" fill-rule="evenodd"/>`);
+      if (f.ear) parts.push(`      <path d="${f.ear}" fill="${clip.palette.ear}" fill-rule="evenodd"/>`);
+      if (f.prop) parts.push(`      <path d="${f.prop}" fill="${clip.palette.prop || '#C8704B'}" fill-rule="evenodd"/>`);
+
+      const inner = parts.join('\n');
+      const oriented = options?.flipX
+        ? `    <g transform="translate(${vw} 0) scale(-1 1)">\n${inner}\n    </g>`
+        : inner;
+
+      return `  <g data-frame="${f.n}" transform="translate(${tx.toFixed(2)} ${ty.toFixed(2)}) scale(${scale.toFixed(5)})">\n${oriented}\n  </g>`;
+    })
+    .join('\n');
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${sheetW}" height="${sheetH}" viewBox="0 0 ${sheetW} ${sheetH}" fill="none" role="img" aria-label="${clip.name} ${resolution.toUpperCase()} vector sprite sheet (${frames.length}f @ ${clip.fps}fps)">\n${cellsSvg}\n</svg>`;
+}

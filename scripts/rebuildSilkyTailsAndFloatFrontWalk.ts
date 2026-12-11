@@ -41,6 +41,7 @@ import {
   type TailWaveConfig,
   type Vec2,
 } from './lib/silkyTailEngine';
+import { getRingBBox } from './lib/bodyConnectionRepair';
 
 const ROOT = process.cwd();
 const SETS_DIR = path.join(ROOT, 'src', 'data', 'mascotSets');
@@ -233,6 +234,363 @@ function decodeCroppedCellRgba(
   };
 }
 
+function findAutoCellsInSheet(
+  imagePath: string,
+  expectedRows = 4,
+  expectedCols = 4,
+): Array<{ x: number; y: number; width: number; height: number }> {
+  const { width: W, height: H } = getImageDimensions(imagePath);
+  const raw = execFileSync(
+    'convert',
+    [imagePath, '-alpha', 'on', '-depth', '8', 'rgba:-'],
+    { maxBuffer: 28 * 1024 * 1024 },
+  );
+  const rgba = new Uint8ClampedArray(raw.buffer, raw.byteOffset, raw.byteLength);
+  const rowH = H / expectedRows;
+  const cells: Array<{ x: number; y: number; width: number; height: number }> = [];
+
+  for (let r = 0; r < expectedRows; r++) {
+    const y0 = Math.max(0, Math.round(r * rowH));
+    const y1 = Math.min(H, Math.round((r + 1) * rowH));
+    const colActive = new Uint8Array(W);
+    for (let x = 0; x < W; x++) {
+      for (let y = y0; y < y1; y++) {
+        const i = (y * W + x) * 4;
+        if (rgba[i] < 232 || rgba[i + 1] < 232 || rgba[i + 2] < 232) {
+          colActive[x] = 1;
+          break;
+        }
+      }
+    }
+
+    // First look for clean empty white gutters separating expectedCols columns
+    const gaps: number[] = [];
+    let gs = -1;
+    for (let x = 0; x < W; x++) {
+      if (!colActive[x] && gs < 0) gs = x;
+      else if (colActive[x] && gs >= 0) {
+        if (x - gs >= 6) gaps.push(Math.round((gs + x) / 2));
+        gs = -1;
+      }
+    }
+    if (gs >= 0 && W - gs >= 6) gaps.push(Math.round((gs + W) / 2));
+
+    if (gaps.length === expectedCols + 1) {
+      for (let c = 0; c < expectedCols; c++) {
+        const cx = gaps[c];
+        const cw = Math.max(24, gaps[c + 1] - gaps[c]);
+        cells.push({ x: cx, y: y0, width: cw, height: y1 - y0 });
+      }
+      continue;
+    }
+
+    const segs: Array<[number, number]> = [];
+    let start = -1;
+    for (let x = 0; x < W; x++) {
+      if (colActive[x] && start < 0) start = x;
+      else if (!colActive[x] && start >= 0) {
+        if (x - start > 24) segs.push([start, x]);
+        start = -1;
+      }
+    }
+    if (start >= 0 && W - start > 24) segs.push([start, W]);
+
+    const merged: Array<[number, number]> = [];
+    for (const seg of segs) {
+      const prev = merged[merged.length - 1];
+      if (prev && seg[0] - prev[1] <= 18) prev[1] = seg[1];
+      else merged.push([seg[0], seg[1]]);
+    }
+
+    if (merged.length === expectedCols) {
+      for (const [ax, bx] of merged) {
+        const pad = Math.round((bx - ax) * 0.08);
+        const cx = Math.max(0, ax - pad);
+        const cw = Math.min(W - cx, bx - ax + pad * 2);
+        cells.push({ x: cx, y: y0, width: cw, height: y1 - y0 });
+      }
+    } else {
+      const colW = W / expectedCols;
+      for (let c = 0; c < expectedCols; c++) {
+        cells.push({
+          x: Math.round(c * colW),
+          y: y0,
+          width: Math.round(colW),
+          height: y1 - y0,
+        });
+      }
+    }
+  }
+  return cells;
+}
+
+function decodeAutoCellCanvasRgba(
+  imagePath: string,
+  crop: { x: number; y: number; width: number; height: number },
+  canvasW = 240,
+  canvasH = 180,
+): { width: number; height: number; rgba: Uint8ClampedArray } {
+  const fit = Math.min((canvasW * 0.84) / crop.width, (canvasH * 0.88) / crop.height);
+  const rw = Math.max(24, Math.round(crop.width * fit));
+  const rh = Math.max(24, Math.round(crop.height * fit));
+  const raw = execFileSync(
+    'convert',
+    [
+      imagePath,
+      '-crop',
+      `${crop.width}x${crop.height}+${crop.x}+${crop.y}`,
+      '+repage',
+      '-filter',
+      'Catrom',
+      '-resize',
+      `${rw}x${rh}`,
+      '-background',
+      'white',
+      '-gravity',
+      'center',
+      '-extent',
+      `${canvasW}x${canvasH}`,
+      '-alpha',
+      'on',
+      '-depth',
+      '8',
+      'rgba:-',
+    ],
+    { maxBuffer: 12 * 1024 * 1024 },
+  );
+  return {
+    width: canvasW,
+    height: canvasH,
+    rgba: new Uint8ClampedArray(raw.buffer, raw.byteOffset, raw.byteLength),
+  };
+}
+
+/**
+ * Erases small enclosed facial eye/nose ink marks inside the head region so Eyeless Cat
+ * frames keep pure smooth coat fur without touching ear rims, belly, or paw creases.
+ */
+function eraseEnclosedFaceMarks(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  inHeadZone: (relX: number, relY: number) => boolean,
+): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(rgba);
+  const total = width * height;
+  let fgMinX = width;
+  let fgMaxX = 0;
+  let fgMinY = height;
+  let fgMaxY = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      const lum = 0.299 * out[i] + 0.587 * out[i + 1] + 0.114 * out[i + 2];
+      if (lum < 215) {
+        if (x < fgMinX) fgMinX = x;
+        if (x > fgMaxX) fgMaxX = x;
+        if (y < fgMinY) fgMinY = y;
+        if (y > fgMaxY) fgMaxY = y;
+      }
+    }
+  }
+  const spanX = Math.max(1, fgMaxX - fgMinX);
+  const spanY = Math.max(1, fgMaxY - fgMinY);
+
+  const isDarkInk = new Uint8Array(total);
+  for (let i = 0; i < total; i++) {
+    const off = i * 4;
+    const r = out[off];
+    const g = out[off + 1];
+    const b = out[off + 2];
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    const sat = Math.max(r, g, b) - Math.min(r, g, b);
+    if (lum < 64 && sat < 34) isDarkInk[i] = 1;
+  }
+
+  const vis = new Uint8Array(total);
+  const q = new Int32Array(total);
+  for (let i = 0; i < total; i++) {
+    if (!isDarkInk[i] || vis[i]) continue;
+    let head = 0;
+    let tail = 0;
+    vis[i] = 1;
+    q[tail++] = i;
+    let minX = width;
+    let maxX = 0;
+    let minY = height;
+    let maxY = 0;
+    while (head < tail) {
+      const c = q[head++];
+      const x = c % width;
+      const y = (c - x) / width;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      if (x > 0 && isDarkInk[c - 1] && !vis[c - 1]) {
+        vis[c - 1] = 1;
+        q[tail++] = c - 1;
+      }
+      if (x + 1 < width && isDarkInk[c + 1] && !vis[c + 1]) {
+        vis[c + 1] = 1;
+        q[tail++] = c + 1;
+      }
+      if (y > 0 && isDarkInk[c - width] && !vis[c - width]) {
+        vis[c - width] = 1;
+        q[tail++] = c - width;
+      }
+      if (y + 1 < height && isDarkInk[c + width] && !vis[c + width]) {
+        vis[c + width] = 1;
+        q[tail++] = c + width;
+      }
+    }
+
+    if (tail > 115 || tail < 2) continue;
+    const relX = ((minX + maxX) * 0.5 - fgMinX) / spanX;
+    const relY = ((minY + maxY) * 0.5 - fgMinY) / spanY;
+    if (!inHeadZone(relX, relY)) continue;
+
+    // Confirm surrounding ring is charcoal coat fur (never touching white paper/belly)
+    const coatR: number[] = [];
+    const coatG: number[] = [];
+    const coatB: number[] = [];
+    let touchesWhite = false;
+    const xL = Math.max(0, minX - 2);
+    const xR = Math.min(width - 1, maxX + 2);
+    const yT = Math.max(0, minY - 2);
+    const yB = Math.min(height - 1, maxY + 2);
+    for (let y = yT; y <= yB; y++) {
+      for (let x = xL; x <= xR; x++) {
+        const idx = y * width + x;
+        if (isDarkInk[idx]) continue;
+        const off = idx * 4;
+        const r = out[off];
+        const g = out[off + 1];
+        const b = out[off + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        if (lum > 155) {
+          touchesWhite = true;
+          break;
+        }
+        if (lum >= 58 && lum <= 118) {
+          coatR.push(r);
+          coatG.push(g);
+          coatB.push(b);
+        }
+      }
+      if (touchesWhite) break;
+    }
+
+    if (touchesWhite || coatR.length < 6) continue;
+    coatR.sort((a, b) => a - b);
+    coatG.sort((a, b) => a - b);
+    coatB.sort((a, b) => a - b);
+    const mid = Math.floor(coatR.length / 2);
+    const fillR = coatR[mid];
+    const fillG = coatG[mid];
+    const fillB = coatB[mid];
+
+    for (let y = Math.max(0, minY - 1); y <= Math.min(height - 1, maxY + 1); y++) {
+      for (let x = Math.max(0, minX - 1); x <= Math.min(width - 1, maxX + 1); x++) {
+        const idx = y * width + x;
+        const off = idx * 4;
+        const lum = 0.299 * out[off] + 0.587 * out[off + 1] + 0.114 * out[off + 2];
+        if (lum < 68) {
+          out[off] = fillR;
+          out[off + 1] = fillG;
+          out[off + 2] = fillB;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function sealSeatedChestFloorBridge(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(rgba);
+  let minX = width;
+  let maxX = 0;
+  let maxInkY = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      const lum = 0.299 * out[i] + 0.587 * out[i + 1] + 0.114 * out[i + 2];
+      if (lum < 128) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y > maxInkY) maxInkY = y;
+      }
+    }
+  }
+  if (maxX <= minX || maxInkY < 20) return out;
+  const span = maxX - minX;
+  const searchL = Math.round(minX + span * 0.48);
+  const searchR = Math.round(maxX - span * 0.04);
+  let pawL = width;
+  let pawR = 0;
+  let floorY = maxInkY;
+  for (let y = Math.max(0, maxInkY - 5); y <= maxInkY; y++) {
+    for (let x = searchL; x <= searchR; x++) {
+      const i = (y * width + x) * 4;
+      const lum = 0.299 * out[i] + 0.587 * out[i + 1] + 0.114 * out[i + 2];
+      if (lum < 115) {
+        if (x < pawL) pawL = x;
+        if (x > pawR) pawR = x;
+        floorY = Math.max(floorY, y);
+      }
+    }
+  }
+  if (pawR > pawL + 8) {
+    for (let y = Math.max(0, floorY - 2); y <= Math.min(height - 1, floorY); y++) {
+      for (let x = pawL + 2; x <= pawR - 2; x++) {
+        const i = (y * width + x) * 4;
+        const lum = 0.299 * out[i] + 0.587 * out[i + 1] + 0.114 * out[i + 2];
+        if (lum > 180) {
+          out[i] = 33;
+          out[i + 1] = 39;
+          out[i + 2] = 54;
+          out[i + 3] = 255;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function keepPrimaryChestBellyOnly(
+  bellyPath: string | undefined,
+  inkPath: string,
+): string | undefined {
+  const rings = parsePathToRings(bellyPath, 5);
+  if (rings.length === 0) return undefined;
+  const ib = pathBBox(inkPath);
+  const minChestX = ib ? ib.minX + ib.w * 0.42 : 112;
+  const candidates = rings
+    .map((r) => ({ ring: r, bb: getRingBBox(r) }))
+    .filter(({ bb }) => bb.cx >= minChestX && bb.w >= 9.0 && bb.h >= 12.0 && bb.area >= 90);
+
+  if (candidates.length === 0) {
+    const fallback = rings
+      .map((r) => ({ ring: r, bb: getRingBBox(r) }))
+      .filter(({ bb }) => bb.cx >= minChestX && bb.area >= 45);
+    if (fallback.length === 0) return undefined;
+    fallback.sort((a, b) => b.bb.area - a.bb.area);
+    return ringsToSvgPath([fallback[0].ring], 0.22);
+  }
+
+  candidates.sort((a, b) => b.bb.area - a.bb.area);
+  const main = candidates[0];
+  // Keep main chest oval + optional sub-paw continuation directly aligned beneath it
+  const kept = candidates
+    .filter(({ bb }) => Math.abs(bb.cx - main.bb.cx) <= 14 && bb.maxY <= 135.2)
+    .map(({ ring }) => ring.map((p) => (p.y > 134.0 ? { x: p.x, y: 134.0 } : p)));
+  return kept.length > 0 ? ringsToSvgPath(kept, 0.22) : ringsToSvgPath([main.ring], 0.22);
+}
+
 function bakeGridCellsZeroCrop(
   imagePath: string,
   cellIndicesZeroBased: number[],
@@ -245,6 +603,10 @@ function bakeGridCellsZeroCrop(
     scaleMultiplier?: number;
     inset?: number;
     floatingCenterY?: number;
+    extractProp?: boolean;
+    autoSegment?: boolean;
+    sealChestFloor?: boolean;
+    faceDotHeadZone?: (relX: number, relY: number) => boolean;
     stripTail?: (frameIdx: number, cellIdx: number) => StripRasterTailOptions | null;
   },
 ) {
@@ -258,21 +620,33 @@ function bakeGridCellsZeroCrop(
   const padY = Math.round(cellH * (opts.inset ?? 0.02));
   const maxW = opts.maxW ?? 164;
   const maxH = opts.maxH ?? 108;
+  const autoCells = opts.autoSegment ? findAutoCellsInSheet(imagePath, rows, cols) : null;
 
   const frames: BakedVectorFrame[] = cellIndicesZeroBased.map((cellIdx, i) => {
     const r = Math.floor(cellIdx / cols);
     const c = cellIdx % cols;
-    const crop = {
-      x: Math.round(c * cellW + padX),
-      y: Math.round(r * cellH + padY),
-      width: Math.max(24, Math.round(cellW - padX * 2)),
-      height: Math.max(24, Math.round(cellH - padY * 2)),
-    };
-    const decoded = decodeCroppedCellRgba(imagePath, crop, 240);
+    const decoded = autoCells && autoCells[cellIdx]
+      ? decodeAutoCellCanvasRgba(imagePath, autoCells[cellIdx], 240, 180)
+      : decodeCroppedCellRgba(
+          imagePath,
+          {
+            x: Math.round(c * cellW + padX),
+            y: Math.round(r * cellH + padY),
+            width: Math.max(24, Math.round(cellW - padX * 2)),
+            height: Math.max(24, Math.round(cellH - padY * 2)),
+          },
+          240,
+        );
+    const noFaceDots = opts.faceDotHeadZone
+      ? eraseEnclosedFaceMarks(decoded.rgba, decoded.width, decoded.height, opts.faceDotHeadZone)
+      : decoded.rgba;
+    const floorSealed = opts.sealChestFloor
+      ? sealSeatedChestFloorBridge(noFaceDots, decoded.width, decoded.height)
+      : noFaceDots;
     const stripCfg = opts.stripTail ? opts.stripTail(i, cellIdx) : null;
     const cleanRgba = stripCfg
-      ? stripRasterTailOpening(decoded.rgba, decoded.width, decoded.height, stripCfg)
-      : decoded.rgba;
+      ? stripRasterTailOpening(floorSealed, decoded.width, decoded.height, stripCfg)
+      : floorSealed;
 
     const rawFrame = bakeCelCellToVectorFrame(cleanRgba, decoded.width, decoded.height, {
       frameNumber: i + 1,
@@ -283,7 +657,7 @@ function bakeGridCellsZeroCrop(
       referenceBaselineRatio: 0.85,
       scaleMultiplier: opts.scaleMultiplier ?? 0.96,
       anchorMode: 'cell-center',
-      extractProp: false,
+      extractProp: Boolean(opts.extractProp),
     });
     const b = pathBBox(rawFrame.ink);
     if (!b) return rawFrame;
@@ -681,10 +1055,156 @@ function rebuildFloatWalkToFront(): BakedAnimationClip {
   return clip;
 }
 
+/** Builds smooth crisp vector terracotta purr-waves + mini heart floating above the kneading cat. */
+function makePurrWavesAndHeartProp(headCx: number, headTopY: number, phase: number): string {
+  const floatY = Math.sin(phase * 2) * 1.6;
+  const pulse = 1 + Math.sin(phase * 2 + 0.5) * 0.06;
+  const arcX = headCx - 22;
+  const arcY = Math.max(14, headTopY - 8 + floatY);
+  const heartX = headCx + 21;
+  const heartY = Math.max(14, headTopY - 10 + floatY * 0.8);
+
+  // Two smooth curved purr vibration wave capsules (upper-left of head)
+  const w1 = `M${r1(arcX - 1.5)} ${r1(arcY + 7)} C${r1(arcX - 4.2)} ${r1(arcY + 3.2)} ${r1(arcX - 2.6)} ${r1(arcY - 1.4)} ${r1(arcX + 2.2)} ${r1(arcY - 4.0)} C${r1(arcX + 3.6)} ${r1(arcY - 4.6)} ${r1(arcX + 4.8)} ${r1(arcY - 3.0)} ${r1(arcX + 3.4)} ${r1(arcY - 2.0)} C${r1(arcX - 0.3)} ${r1(arcY + 0.1)} ${r1(arcX - 1.5)} ${r1(arcY + 3.2)} ${r1(arcX + 0.4)} ${r1(arcY + 5.8)} C${r1(arcX + 1.2)} ${r1(arcY + 7.1)} ${r1(arcX - 0.6)} ${r1(arcY + 8.1)} ${r1(arcX - 1.5)} ${r1(arcY + 7)}Z`;
+  const w2 = `M${r1(arcX + 4.4)} ${r1(arcY + 9.2)} C${r1(arcX + 2.4)} ${r1(arcY + 6.4)} ${r1(arcX + 3.6)} ${r1(arcY + 3.2)} ${r1(arcX + 7.2)} ${r1(arcY + 1.2)} C${r1(arcX + 8.4)} ${r1(arcY + 0.6)} ${r1(arcX + 9.4)} ${r1(arcY + 2.0)} ${r1(arcX + 8.2)} ${r1(arcY + 2.9)} C${r1(arcX + 5.6)} ${r1(arcY + 4.4)} ${r1(arcX + 4.7)} ${r1(arcY + 6.5)} ${r1(arcX + 6.1)} ${r1(arcY + 8.3)} C${r1(arcX + 6.8)} ${r1(arcY + 9.4)} ${r1(arcX + 5.2)} ${r1(arcY + 10.2)} ${r1(arcX + 4.4)} ${r1(arcY + 9.2)}Z`;
+
+  // Crisp smooth floating mini heart (upper-right of head)
+  const hs = 5.4 * pulse;
+  const heart = `M${r1(heartX)} ${r1(heartY + hs * 0.95)} C${r1(heartX - hs * 1.15)} ${r1(heartY + hs * 0.18)} ${r1(heartX - hs * 1.2)} ${r1(heartY - hs * 0.72)} ${r1(heartX - hs * 0.45)} ${r1(heartY - hs * 0.85)} C${r1(heartX - hs * 0.1)} ${r1(heartY - hs * 0.9)} ${r1(heartX)} ${r1(heartY - hs * 0.45)} ${r1(heartX)} ${r1(heartY - hs * 0.45)} C${r1(heartX)} ${r1(heartY - hs * 0.45)} ${r1(heartX + hs * 0.1)} ${r1(heartY - hs * 0.9)} ${r1(heartX + hs * 0.45)} ${r1(heartY - hs * 0.85)} C${r1(heartX + hs * 1.2)} ${r1(heartY - hs * 0.72)} ${r1(heartX + hs * 1.15)} ${r1(heartY + hs * 0.18)} ${r1(heartX)} ${r1(heartY + hs * 0.95)}Z`;
+
+  return `${w1} ${w2} ${heart}`;
+}
+
 // 4. Happy Purr & Knead — happyPurr.json
 function rebuildHappyPurr(): BakedAnimationClip {
-  const sheetPath = path.join(IMG_DIR, 'happy_purr_tail_1796979438248.jpg');
-  const order = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 10, 8, 6, 4, 2, 1];
+  const sheetPath = path.join(IMG_DIR, 'happy_purr_knead_v2_1797013740556.jpg');
+  // 24f full 4x6 biscuit-kneading & purring cycle on squishy terracotta cushion
+  const order = Array.from({ length: 24 }, (_, i) => i);
+
+  const baked = bakeGridCellsZeroCrop(sheetPath, order, {
+    gridRows: 4,
+    gridCols: 6,
+    isFloating: false,
+    maxW: 164,
+    maxH: 108,
+    scaleMultiplier: 1.0,
+    autoSegment: true,
+    extractProp: true,
+    faceDotHeadZone: (rx, ry) => rx >= 0.46 && rx <= 0.86 && ry >= 0.14 && ry <= 0.56,
+    stripTail: () => ({
+      openRadiusPx: 9.2,
+      inkRimPx: 2.5,
+      inTailZone: (x, y, b) => {
+        const w = b.maxX - b.minX;
+        const h = b.maxY - b.minY;
+        return x < b.minX + w * 0.27 && y > b.minY + h * 0.12;
+      },
+    }),
+  });
+
+  const aligned = baked.frames.map((raw) => {
+    const cleanCoatRings = parsePathToRings(raw.coat, 4).filter((r) => getRingBBox(r).area >= 18);
+    const cleanBellyRings = parsePathToRings(raw.belly, 4).filter((r) => getRingBBox(r).area >= 30);
+    const sanitized: BakedVectorFrame = {
+      ...raw,
+      coat: cleanCoatRings.length > 0 ? ringsToSvgPath(cleanCoatRings, 0.22) : raw.coat,
+      belly: cleanBellyRings.length > 0 ? ringsToSvgPath(cleanBellyRings, 0.22) : raw.belly,
+    };
+    const ib = pathBBox(sanitized.ink);
+    const pb = pathBBox(sanitized.prop);
+    const anchorX = pb ? pb.maxX - 38 : ib ? ib.cx : 124;
+    const dx = 128 - anchorX;
+    const dy = ib ? 136 - ib.maxY : 0;
+    return shiftScaleFrame(sanitized, ib?.cx ?? 120, ib?.cy ?? 92, 1, dx, dy);
+  });
+
+  const n = aligned.length;
+  const frames = aligned.map((f, i) => {
+    const fInk = pathBBox(f.ink);
+    const hipBand = bandXStats(f.ink, 110, 132, (fInk?.minX ?? 68) - 2);
+    const hipX = hipBand ? hipBand.minX + 7.5 : fInk ? fInk.minX + 8.5 : 80;
+
+    const phase = (i / n) * Math.PI * 2;
+    const cfg: TailWaveConfig = {
+      root: { x: hipX, y: 122 },
+      side: -1,
+      length: 58,
+      inkRadiusBase: 5.5,
+      inkRadiusTip: 4.6,
+      inkBorder: 1.9,
+      baseAngleDeg: -16,
+      midCurlDeg: 58,
+      tipCurlDeg: 56,
+      waveAmpBaseDeg: 9,
+      waveAmpMidDeg: 22,
+      waveAmpTipDeg: 34,
+      phaseLagRad: 2.5,
+      maxY: 134.5,
+      minY: 22,
+    };
+    const spine = buildTravelingWaveSpine(cfg, phase, 30);
+
+    const rebuilt = attachSilkyTailOnly(f, {
+      spine,
+      inkRadiusBase: cfg.inkRadiusBase,
+      inkRadiusTip: cfg.inkRadiusTip,
+      inkBorder: cfg.inkBorder,
+    });
+
+    const lockDy = rebuilt ? (() => {
+      const rb = pathBBox(rebuilt.ink);
+      return rb ? 136 - rb.maxY : 0;
+    })() : 0;
+    const locked =
+      Math.abs(lockDy) > 0.05 ? shiftScaleFrame(rebuilt, 120, 95, 1, 0, lockDy) : rebuilt;
+
+    const headBand = bandXStats(locked.ink, 46, 86, 98);
+    const lb = pathBBox(locked.ink);
+    const headCx = headBand ? headBand.cx : 138;
+    const headTopY = lb ? lb.minY : 52;
+    const floatingPurr = makePurrWavesAndHeartProp(headCx, headTopY, phase);
+
+    return {
+      ...locked,
+      prop: locked.prop ? `${locked.prop} ${floatingPurr}` : floatingPurr,
+      n: i + 1,
+      sh: [126, 137.4, 54, 5.4] as [number, number, number, number],
+    };
+  });
+
+  const clip: BakedAnimationClip = {
+    id: 'cat-happy-purr',
+    setId: 'eyeless-cat-happy-purr',
+    name: 'Happy Purr & Knead',
+    role: 'loop',
+    subtitle:
+      '24f cozy biscuit-kneading purr loop on warm terracotta cushion with floating purr waves & silky tail',
+    fps: 14,
+    viewBox: '0 0 240 150',
+    viewWidth: 240,
+    viewHeight: 150,
+    canonicalFacing: 'right',
+    moveSpeedPx: 0,
+    loopRange: [0, frames.length - 1],
+    palette: { ...DEFAULT_EYELESS_CAT_PALETTE, prop: '#C8704B' },
+    sourceInfo: {
+      originalWidth: baked.width,
+      originalHeight: baked.height,
+      originalBytes: baked.bytes,
+      gridRows: 4,
+      gridCols: 6,
+    },
+    frames,
+  };
+  saveClip('happyPurr.json', clip);
+  return clip;
+}
+
+// 5. Curious Head Tilt — headTiltCurious.json
+function rebuildHeadTiltCurious(): BakedAnimationClip {
+  const sheetPath = path.join(IMG_DIR, 'head_tilt_curious_sheet_1797008753742.jpg');
+  // 16f seamless loop omitting 13/14/15 (where paw/torso shifts relative to chest bib)
+  const order = [4, 3, 1, 0, 1, 3, 5, 7, 9, 11, 10, 8, 7, 12, 5, 6];
 
   const baked = bakeGridCellsZeroCrop(sheetPath, order, {
     gridRows: 4,
@@ -693,48 +1213,52 @@ function rebuildHappyPurr(): BakedAnimationClip {
     maxW: 162,
     maxH: 108,
     scaleMultiplier: 1.0,
-    inset: 0.02,
+    autoSegment: true,
+    sealChestFloor: true,
     stripTail: () => ({
-      openRadiusPx: 9.5,
-      inkRimPx: 2.6,
+      openRadiusPx: 9.0,
+      inkRimPx: 2.5,
       inTailZone: (x, y, b) => {
         const w = b.maxX - b.minX;
         const h = b.maxY - b.minY;
-        return x < b.minX + w * 0.56 && y > b.minY + h * 0.28;
+        return x < b.minX + w * 0.44 && y > b.minY + h * 0.14;
       },
     }),
   });
 
   const aligned = baked.frames.map((raw) => {
-    const bb = pathBBox(raw.belly);
-    const ib = pathBBox(raw.ink);
-    const dx = bb ? 132 - bb.cx : ib ? 120 - ib.cx : 0;
+    const cleanBelly = keepPrimaryChestBellyOnly(raw.belly, raw.ink);
+    const sanitized = { ...raw, belly: cleanBelly };
+    const bb = pathBBox(cleanBelly);
+    const ib = pathBBox(sanitized.ink);
+    const dx = bb ? 129 - bb.cx : ib ? 120 - ib.cx : 0;
     const dy = ib ? 136 - ib.maxY : 0;
-    return shiftScaleFrame(raw, ib?.cx ?? 120, ib?.cy ?? 85, 1, dx, dy);
+    return shiftScaleFrame(sanitized, ib?.cx ?? 120, ib?.cy ?? 90, 1, dx, dy);
   });
 
   const n = aligned.length;
   const frames = aligned.map((f, i) => {
     const fInk = pathBBox(f.ink);
-    const hipX = fInk ? fInk.minX + 9.0 : 94;
+    const hipBand = bandXStats(f.ink, 112, 134, (fInk?.minX ?? 88) - 2);
+    const hipX = hipBand ? hipBand.minX + 7.5 : fInk ? fInk.minX + 8.5 : 98;
 
     const phase = (i / n) * Math.PI * 2;
     const cfg: TailWaveConfig = {
       root: { x: hipX, y: 124 },
       side: -1,
-      length: 62,
-      inkRadiusBase: 5.5,
-      inkRadiusTip: 4.6,
+      length: 58,
+      inkRadiusBase: 5.4,
+      inkRadiusTip: 4.5,
       inkBorder: 1.9,
       baseAngleDeg: -16,
-      midCurlDeg: 58,
-      tipCurlDeg: 58,
-      waveAmpBaseDeg: 9,
-      waveAmpMidDeg: 24,
-      waveAmpTipDeg: 38,
-      phaseLagRad: 2.55,
+      midCurlDeg: 54,
+      tipCurlDeg: 54,
+      waveAmpBaseDeg: 8,
+      waveAmpMidDeg: 20,
+      waveAmpTipDeg: 32,
+      phaseLagRad: 2.5,
       maxY: 134.5,
-      minY: 22,
+      minY: 24,
     };
     const spine = buildTravelingWaveSpine(cfg, phase, 30);
 
@@ -748,7 +1272,7 @@ function rebuildHappyPurr(): BakedAnimationClip {
     const pawNums = (rebuilt.ink.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
     let pawMaxY = -Infinity;
     for (let k = 0; k + 1 < pawNums.length; k += 2) {
-      if (pawNums[k] >= 104 && pawNums[k] <= 152 && pawNums[k + 1] > pawMaxY) {
+      if (pawNums[k] >= 104 && pawNums[k] <= 156 && pawNums[k + 1] > pawMaxY) {
         pawMaxY = pawNums[k + 1];
       }
     }
@@ -759,19 +1283,17 @@ function rebuildHappyPurr(): BakedAnimationClip {
     return {
       ...locked,
       n: i + 1,
-      ear: undefined,
-      sh: [122, 137.4, 39, 5.2] as [number, number, number, number],
+      sh: [122, 137.4, 40, 5.2] as [number, number, number, number],
     };
   });
 
-  const clip: BakedAnimationClip = {
-    id: 'cat-happy-purr',
-    setId: 'eyeless-cat-happy-purr',
-    name: 'Happy Purr & Knead',
+  const next: BakedAnimationClip = {
+    id: 'cat-head-tilt-curious',
+    setId: 'eyeless-cat-curious',
+    name: 'Curious Head Tilt',
     role: 'loop',
-    subtitle:
-      '18f grounded Loader-Cat happy purr & paw-kneading loop with plush un-cropped back & silky tail',
-    fps: 13,
+    subtitle: '16f floor-locked seated curious head-tilt loop with plump un-notched back & silky tail',
+    fps: 10,
     viewBox: '0 0 240 150',
     viewWidth: 240,
     viewHeight: 150,
@@ -788,279 +1310,127 @@ function rebuildHappyPurr(): BakedAnimationClip {
     },
     frames,
   };
-  saveClip('happyPurr.json', clip);
-  return clip;
-}
-
-// 5. Curious Head Tilt — headTiltCurious.json
-function rebuildHeadTiltCurious(): BakedAnimationClip {
-  const clip = loadClip('headTiltCurious.json');
-  const n = clip.frames.length;
-
-  const frames = clip.frames.map((raw, i) => {
-    const pawBand = bandXStats(raw.ink, 118, 137, 92);
-    const ib = pathBBox(raw.ink);
-    const dx = pawBand ? 151 - pawBand.maxX : 0;
-    const dy = ib ? 136 - ib.maxY : 0;
-    const f = shiftScaleFrame(raw, ib?.cx ?? 120, ib?.cy ?? 90, 1, dx, dy);
-
-    const bellyBox = pathBBox(f.belly);
-    const cleanBelly = bellyBox && bellyBox.maxX < 98 ? undefined : f.belly;
-
-    const keepBody = makeHalfPlane({ x: 96, y: 40 }, { x: 90, y: 136 }, { x: 130, y: 95 });
-    const stripped = stripTailByHalfPlane({ ...f, belly: cleanBelly }, keepBody);
-
-    const shoulderBand = bandXStats(stripped.ink, 52, 72, 85);
-    const shoulderX = shoulderBand ? Math.max(94, Math.min(108, shoulderBand.minX)) : 98;
-    const floorLeftBand = bandXStats(stripped.ink, 124, 136, 85);
-    const cutFloorX = floorLeftBand ? Math.max(89, Math.min(100, floorLeftBand.minX)) : 91;
-
-    const haunchPatch = buildCurvedBackPatch({
-      p0: { x: shoulderX + 4.5, y: 58 },
-      p1: { x: shoulderX - 11.0, y: 78 },
-      p2: { x: cutFloorX - 14.5, y: 112 },
-      p3: { x: cutFloorX - 3.5, y: 135.8 },
-      innerX: Math.max(shoulderX, cutFloorX) + 14.0,
-      inkBorder: 2.1,
-      outwardSide: -1,
-    });
-    const rounded = unionBackPatchIntoFrame(stripped, haunchPatch);
-
-    const phase = (i / n) * Math.PI * 2;
-    const cfg: TailWaveConfig = {
-      root: { x: cutFloorX - 1.5, y: 125 },
-      side: -1,
-      length: 58,
-      inkRadiusBase: 5.4,
-      inkRadiusTip: 4.5,
-      inkBorder: 1.9,
-      baseAngleDeg: -16,
-      midCurlDeg: 54,
-      tipCurlDeg: 54,
-      waveAmpBaseDeg: 8,
-      waveAmpMidDeg: 20,
-      waveAmpTipDeg: 32,
-      phaseLagRad: 2.5,
-      maxY: 134.5,
-      minY: 26,
-    };
-    const spine = buildTravelingWaveSpine(cfg, phase, 30);
-
-    const rebuilt = attachSilkyTailOnly(rounded, {
-      spine,
-      inkRadiusBase: cfg.inkRadiusBase,
-      inkRadiusTip: cfg.inkRadiusTip,
-      inkBorder: cfg.inkBorder,
-    });
-
-    const pawNums = (rebuilt.ink.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
-    let pawMaxY = -Infinity;
-    for (let k = 0; k + 1 < pawNums.length; k += 2) {
-      if (pawNums[k] >= 104 && pawNums[k] <= 152 && pawNums[k + 1] > pawMaxY) {
-        pawMaxY = pawNums[k + 1];
-      }
-    }
-    const snapDy = Number.isFinite(pawMaxY) ? 136 - pawMaxY : 0;
-    const locked =
-      Math.abs(snapDy) > 0.05 ? shiftScaleFrame(rebuilt, 120, 95, 1, 0, snapDy) : rebuilt;
-
-    return {
-      ...locked,
-      n: i + 1,
-      sh: [122, 137.4, 40, 5.2] as [number, number, number, number],
-    };
-  });
-
-  const next: BakedAnimationClip = {
-    ...clip,
-    fps: 10,
-    subtitle: '16f floor-locked seated curious head-tilt loop with plush rounded haunch & silky tail',
-    loopRange: [0, frames.length - 1],
-    frames,
-  };
   saveClip('headTiltCurious.json', next);
   return next;
 }
 
-// 6. Belly Rub — idleBellyRub.json
+// 6. Belly Rub — idleBellyRub.json (26f: 5f flop + fresh 16f uncut belly_rub_v2 loop + 5f upright roll)
 function rebuildBellyRub(): BakedAnimationClip {
-  const clip = loadClip('idleBellyRub.json');
-  const selected = clip.frames.length === 30 ? clip.frames.slice(2, 28) : clip.frames;
-  const loopStart = 5;
-  const loopLen = 16;
-
-  const frames = selected.map((raw, i) => {
+  const existing = loadClip('idleBellyRub.json');
+  const entryFrames = existing.frames.slice(0, 5).map((raw, i) => {
     const ib = pathBBox(raw.ink);
     const dy = ib ? 136 - ib.maxY : 0;
-    const f = dy !== 0 ? shiftScaleFrame(raw, ib?.cx ?? 120, ib?.cy ?? 95, 1, 0, dy) : raw;
-    const fb = pathBBox(f.belly);
+    const locked = Math.abs(dy) > 0.05 ? shiftScaleFrame(raw, 120, 95, 1, 0, dy) : raw;
+    return { ...locked, n: i + 1 };
+  });
+  const exitFrames = existing.frames.slice(21, 26).map((raw, idx) => {
+    const ib = pathBBox(raw.ink);
+    const dy = ib ? 136 - ib.maxY : 0;
+    const locked = Math.abs(dy) > 0.05 ? shiftScaleFrame(raw, 120, 95, 1, 0, dy) : raw;
+    return { ...locked, n: 22 + idx };
+  });
 
-    if (i < loopStart) {
-      const t = i / (loopStart - 1);
-      const hipX = fb ? fb.minX - 13.5 : 100;
-      const keepBody = makeHalfPlane(
-        { x: hipX + 1, y: 48 },
-        { x: hipX - 2, y: 136 },
-        { x: 132, y: 95 },
-      );
-      const stripped = stripTailByHalfPlane(f, keepBody);
+  const sheetPath = path.join(IMG_DIR, 'belly_rub_v2_1797013740814.jpg');
+  const order = Array.from({ length: 16 }, (_, i) => i);
+  const baked = bakeGridCellsZeroCrop(sheetPath, order, {
+    gridRows: 4,
+    gridCols: 4,
+    isFloating: false,
+    maxW: 160,
+    maxH: 102,
+    scaleMultiplier: 0.96,
+    autoSegment: true,
+    faceDotHeadZone: (rx, ry) => rx >= 0.14 && rx <= 0.44 && ry >= 0.16 && ry <= 0.56,
+    stripTail: () => ({
+      openRadiusPx: 8.6,
+      inkRimPx: 2.5,
+      inTailZone: (x, y, b) => {
+        const w = b.maxX - b.minX;
+        const h = b.maxY - b.minY;
+        return (
+          (x > b.minX + w * 0.79 && y > b.minY + h * 0.36) ||
+          (x > b.minX + w * 0.72 && y > b.minY + h * 0.74)
+        );
+      },
+    }),
+  });
 
-      const topY = fb ? Math.max(58, fb.minY - 8) : 64;
-      const haunchPatch = buildCurvedBackPatch({
-        p0: { x: hipX + 4.5, y: topY },
-        p1: { x: hipX - 9.0, y: topY + (135.8 - topY) * 0.34 },
-        p2: { x: hipX - 13.5, y: topY + (135.8 - topY) * 0.72 },
-        p3: { x: hipX - 3.5, y: 135.8 },
-        innerX: hipX + 14.0,
-        inkBorder: 2.1,
-        outwardSide: -1,
-      });
-      const rounded = unionBackPatchIntoFrame(stripped, haunchPatch);
-
-      const cfg: TailWaveConfig = {
-        root: { x: hipX - 1.5, y: 123 + t * 2 },
-        side: -1,
-        length: 52 - t * 6,
-        inkRadiusBase: 5.3,
-        inkRadiusTip: 4.4,
-        inkBorder: 1.9,
-        baseAngleDeg: -16 + t * 6,
-        midCurlDeg: 50 - t * 14,
-        tipCurlDeg: 44 - t * 10,
-        waveAmpBaseDeg: 5,
-        waveAmpMidDeg: 12,
-        waveAmpTipDeg: 18,
-        phaseLagRad: 2.2,
-        maxY: 134.5,
-      };
-      const spine = buildTravelingWaveSpine(cfg, t * 1.4, 28);
-      const rebuilt = attachSilkyTailOnly(rounded, {
-        spine,
-        inkRadiusBase: cfg.inkRadiusBase,
-        inkRadiusTip: cfg.inkRadiusTip,
-        inkBorder: cfg.inkBorder,
-      });
-      return {
-        ...rebuilt,
-        n: i + 1,
-        sh: [120, 137.4, r1(38 + t * 8), 5.2] as [number, number, number, number],
-      };
-    }
-
-    if (i < loopStart + loopLen) {
-      const li = i - loopStart;
-      const phase = (li / loopLen) * Math.PI * 2;
-      const hipRightX = fb ? Math.max(143, fb.maxX + 9) : 149;
-
-      const keepBody = makeHalfPlane(
-        { x: hipRightX + 4, y: 65 },
-        { x: hipRightX - 1, y: 138 },
-        { x: 96, y: 108 },
-      );
-      const stripped = stripTailByHalfPlane(f, keepBody);
-
-      const hipPatch = buildCurvedBackPatch({
-        p0: { x: hipRightX - 4.0, y: 82 },
-        p1: { x: hipRightX + 7.5, y: 96 },
-        p2: { x: hipRightX + 7.5, y: 120 },
-        p3: { x: hipRightX - 5.0, y: 135.5 },
-        innerX: hipRightX - 16.0,
-        inkBorder: 2.1,
-        outwardSide: 1,
-      });
-      const rounded = unionBackPatchIntoFrame(stripped, hipPatch);
-
-      const cfg: TailWaveConfig = {
-        root: { x: hipRightX - 1.0, y: 121 },
-        side: 1,
-        length: 56,
-        inkRadiusBase: 5.4,
-        inkRadiusTip: 4.5,
-        inkBorder: 1.9,
-        baseAngleDeg: -14,
-        midCurlDeg: 56,
-        tipCurlDeg: 52,
-        waveAmpBaseDeg: 10,
-        waveAmpMidDeg: 24,
-        waveAmpTipDeg: 36,
-        phaseLagRad: 2.55,
-        maxY: 134.5,
-        minY: 40,
-      };
-      const spine = buildTravelingWaveSpine(cfg, phase, 30);
-      const rebuilt = attachSilkyTailOnly(rounded, {
-        spine,
-        inkRadiusBase: cfg.inkRadiusBase,
-        inkRadiusTip: cfg.inkRadiusTip,
-        inkBorder: cfg.inkBorder,
-      });
-      return {
-        ...rebuilt,
-        n: i + 1,
-        sh: [116, 137.4, 48, 5.2] as [number, number, number, number],
-      };
-    }
-
-    const t = (i - (loopStart + loopLen)) / (selected.length - 1 - (loopStart + loopLen));
-    const hipX = fb ? fb.minX - 13.5 : 100;
-    const keepBody = makeHalfPlane(
-      { x: hipX + 1, y: 48 },
-      { x: hipX - 2, y: 136 },
-      { x: 132, y: 95 },
-    );
-    const stripped = stripTailByHalfPlane(f, keepBody);
-
-    const topY = fb ? Math.max(58, fb.minY - 8) : 64;
-    const haunchPatch = buildCurvedBackPatch({
-      p0: { x: hipX + 4.5, y: topY },
-      p1: { x: hipX - 9.0, y: topY + (135.8 - topY) * 0.34 },
-      p2: { x: hipX - 13.5, y: topY + (135.8 - topY) * 0.72 },
-      p3: { x: hipX - 3.5, y: 135.8 },
-      innerX: hipX + 14.0,
-      inkBorder: 2.1,
-      outwardSide: -1,
-    });
-    const rounded = unionBackPatchIntoFrame(stripped, haunchPatch);
-
-    const cfg: TailWaveConfig = {
-      root: { x: hipX - 1.5, y: 125 - t * 2 },
-      side: -1,
-      length: 46 + t * 10,
-      inkRadiusBase: 5.3,
-      inkRadiusTip: 4.4,
-      inkBorder: 1.9,
-      baseAngleDeg: -10 - t * 6,
-      midCurlDeg: 36 + t * 18,
-      tipCurlDeg: 34 + t * 16,
-      waveAmpBaseDeg: 5,
-      waveAmpMidDeg: 12,
-      waveAmpTipDeg: 18,
-      phaseLagRad: 2.2,
-      maxY: 134.5,
+  const loopLen = baked.frames.length;
+  const loopFrames: BakedVectorFrame[] = baked.frames.map((raw, li) => {
+    const cleanBellyRings = parsePathToRings(raw.belly, 4).filter((r) => getRingBBox(r).area >= 120);
+    const cleanCoatRings = parsePathToRings(raw.coat, 4).filter((r) => getRingBBox(r).area >= 14);
+    const sanitized: BakedVectorFrame = {
+      ...raw,
+      belly: cleanBellyRings.length > 0 ? ringsToSvgPath(cleanBellyRings, 0.22) : raw.belly,
+      coat: cleanCoatRings.length > 0 ? ringsToSvgPath(cleanCoatRings, 0.22) : raw.coat,
     };
-    const spine = buildTravelingWaveSpine(cfg, (1 - t) * 1.4, 28);
-    const rebuilt = attachSilkyTailOnly(rounded, {
+
+    const ib = pathBBox(sanitized.ink);
+    const bb = pathBBox(sanitized.belly);
+    const dx = bb ? 114 - bb.cx : ib ? 110 - ib.cx : 0;
+    const dy = ib ? 136 - ib.maxY : 0;
+    const aligned = shiftScaleFrame(sanitized, ib?.cx ?? 120, ib?.cy ?? 95, 1, dx, dy);
+
+    const aInk = pathBBox(aligned.ink);
+    const hipRightBand = bandXStats(aligned.ink, 114, 131);
+    const hipRightX = hipRightBand ? hipRightBand.maxX - 5.5 : aInk ? aInk.maxX - 8 : 148;
+
+    const phase = (li / loopLen) * Math.PI * 2;
+    const cfg: TailWaveConfig = {
+      root: { x: hipRightX, y: 121 },
+      side: 1,
+      length: 55,
+      inkRadiusBase: 5.4,
+      inkRadiusTip: 4.5,
+      inkBorder: 1.9,
+      baseAngleDeg: -14,
+      midCurlDeg: 56,
+      tipCurlDeg: 52,
+      waveAmpBaseDeg: 10,
+      waveAmpMidDeg: 24,
+      waveAmpTipDeg: 35,
+      phaseLagRad: 2.55,
+      maxY: 134.5,
+      minY: 40,
+    };
+    const spine = buildTravelingWaveSpine(cfg, phase, 30);
+    const rebuilt = attachSilkyTailOnly(aligned, {
       spine,
       inkRadiusBase: cfg.inkRadiusBase,
       inkRadiusTip: cfg.inkRadiusTip,
       inkBorder: cfg.inkBorder,
     });
+
+    const rb = pathBBox(rebuilt.ink);
+    const lockDy = rb ? 136 - rb.maxY : 0;
+    const locked =
+      Math.abs(lockDy) > 0.05 ? shiftScaleFrame(rebuilt, 120, 95, 1, 0, lockDy) : rebuilt;
+
     return {
-      ...rebuilt,
-      n: i + 1,
-      sh: [120, 137.4, r1(46 - t * 8), 5.2] as [number, number, number, number],
+      ...locked,
+      n: 6 + li,
+      sh: [115, 137.4, 48, 5.2] as [number, number, number, number],
     };
   });
 
+  const frames: BakedVectorFrame[] = [...entryFrames, ...loopFrames, ...exitFrames];
+
   const next: BakedAnimationClip = {
-    ...clip,
+    ...existing,
     fps: 13,
     subtitle:
-      '26f smooth flop, 16f seamless belly-up paw-kicking bliss loop with plush haunch & silky tail, and single roll upright',
+      '26f smooth flop, 16f seamless un-cut belly-up paw-kicking bliss loop with rounded hind legs & silky tail, and single roll upright',
     poseHolds: [
       { startIndex: 8, endIndex: 12, rateMul: 0.72, label: 'Happy Belly Bliss' },
       { startIndex: 14, endIndex: 18, rateMul: 0.72, label: 'Playful Paw Kicks' },
     ],
+    sourceInfo: {
+      originalWidth: baked.width,
+      originalHeight: baked.height,
+      originalBytes: baked.bytes,
+      gridRows: 4,
+      gridCols: 4,
+    },
     frames,
   };
   saveClip('idleBellyRub.json', next);
@@ -1201,68 +1571,107 @@ function rebuildFloatingPointing(): BakedAnimationClip {
 
 // 9. Cozy Studying (Study Book) — cozyReading.json
 function rebuildCozyReading(): BakedAnimationClip {
-  const clip = loadClip('cozyReading.json');
-  const n = clip.frames.length;
+  const sheetPath = path.join(IMG_DIR, 'cozy_reading_sheet_1797008727953.jpg');
+  const order = Array.from({ length: 16 }, (_, i) => i);
 
-  const frames = clip.frames.map((raw, i) => {
+  const baked = bakeGridCellsZeroCrop(sheetPath, order, {
+    gridRows: 4,
+    gridCols: 4,
+    isFloating: false,
+    maxW: 162,
+    maxH: 102,
+    scaleMultiplier: 0.96,
+    autoSegment: true,
+    extractProp: true,
+    stripTail: () => ({
+      openRadiusPx: 9.8,
+      inkRimPx: 2.6,
+      inTailZone: (x, y, b) => {
+        const w = b.maxX - b.minX;
+        const h = b.maxY - b.minY;
+        return x < b.minX + w * 0.42 && y > b.minY + h * 0.12;
+      },
+    }),
+  });
+
+  const aligned = baked.frames.map((raw) => {
     const ib = pathBBox(raw.ink);
+    const pb = pathBBox(raw.prop);
+    // Keep body+book centered cleanly inside 0..240 (`x ~ 58..198`) so silky tail fits inside x >= 14
+    const bodyCenterX = pb ? pb.maxX - 66 : ib ? ib.cx : 120;
+    const dx = 132 - bodyCenterX;
     const dy = ib ? 136 - ib.maxY : 0;
-    const f = dy !== 0 ? shiftScaleFrame(raw, ib?.cx ?? 120, ib?.cy ?? 100, 1, 0, dy) : raw;
+    return shiftScaleFrame(raw, ib?.cx ?? 120, ib?.cy ?? 100, 1, dx, dy);
+  });
 
-    const keepBody = makeHalfPlane({ x: 78, y: 65 }, { x: 75, y: 136 }, { x: 135, y: 110 });
-    const stripped = stripTailByHalfPlane(f, keepBody);
-
-    const loafBackPatch = buildCurvedBackPatch({
-      p0: { x: 116, y: 74.5 },
-      p1: { x: 70, y: 73.5 },
-      p2: { x: 58, y: 115.0 },
-      p3: { x: 80, y: 135.8 },
-      innerX: 116,
-      inkBorder: 2.2,
-      outwardSide: -1,
-      steps: 28,
-    });
-    const rounded = unionBackPatchIntoFrame(stripped, loafBackPatch);
+  const n = aligned.length;
+  const frames = aligned.map((f, i) => {
+    const fInk = pathBBox(f.ink);
+    const rumpBand = bandXStats(f.ink, 108, 134, (fInk?.minX ?? 50) - 2);
+    const rootX = rumpBand ? rumpBand.minX + 7.5 : fInk ? fInk.minX + 8.5 : 70;
 
     const phase = (i / n) * Math.PI * 2;
     const cfg: TailWaveConfig = {
-      root: { x: 74, y: 124 },
+      root: { x: rootX, y: 124 },
       side: -1,
-      length: 54,
+      length: 52,
       inkRadiusBase: 5.3,
       inkRadiusTip: 4.4,
       inkBorder: 1.9,
       baseAngleDeg: -14,
-      midCurlDeg: 52,
-      tipCurlDeg: 54,
+      midCurlDeg: 54,
+      tipCurlDeg: 52,
       waveAmpBaseDeg: 6,
       waveAmpMidDeg: 18,
       waveAmpTipDeg: 30,
       phaseLagRad: 2.5,
       maxY: 134.5,
-      minY: 50,
+      minY: 44,
     };
     const spine = buildTravelingWaveSpine(cfg, phase, 28);
 
-    const rebuilt = attachSilkyTailOnly(rounded, {
+    const rebuilt = attachSilkyTailOnly(f, {
       spine,
       inkRadiusBase: cfg.inkRadiusBase,
       inkRadiusTip: cfg.inkRadiusTip,
       inkBorder: cfg.inkBorder,
     });
 
+    // Keep white book pages + chest accent intact while stripping any spurious low underside sliver
+    const cleanBellyRings = parsePathToRings(rebuilt.belly, 5).filter((r) => {
+      const bb = getRingBBox(r);
+      return !(bb.maxX < 135 && bb.minY >= 122);
+    });
+
     return {
       ...rebuilt,
+      belly: cleanBellyRings.length > 0 ? ringsToSvgPath(cleanBellyRings, 0.2) : undefined,
       n: i + 1,
-      sh: [128, 137.4, 60, 5.2] as [number, number, number, number],
+      sh: [130, 137.4, 58, 5.2] as [number, number, number, number],
     };
   });
 
   const next: BakedAnimationClip = {
-    ...clip,
+    id: 'cat-cozy-reading',
+    setId: 'eyeless-cat-study',
+    name: 'Cozy Studying',
+    role: 'loop',
+    subtitle: '16f cozy lying book-study loop with smooth cat-loaf back & silky tail wag',
     fps: 10,
-    subtitle: '16f cozy lying book-study loop with plush rounded cat-loaf back & silky tail wag',
+    viewBox: '0 0 240 150',
+    viewWidth: 240,
+    viewHeight: 150,
+    canonicalFacing: 'right',
+    moveSpeedPx: 0,
     loopRange: [0, frames.length - 1],
+    palette: { ...DEFAULT_EYELESS_CAT_PALETTE, prop: '#C8704B' },
+    sourceInfo: {
+      originalWidth: baked.width,
+      originalHeight: baked.height,
+      originalBytes: baked.bytes,
+      gridRows: 4,
+      gridCols: 4,
+    },
     frames,
   };
   saveClip('cozyReading.json', next);
@@ -1314,27 +1723,74 @@ function updateHeroManifest(
 }
 
 function main() {
-  const floating = rebuildFloatingFront();
-  const floatWalkFront = rebuildFloatWalkFront();
-  const floatWalkToFront = rebuildFloatWalkToFront();
-  const happyPurr = rebuildHappyPurr();
-  const curious = rebuildHeadTiltCurious();
-  const bellyRub = rebuildBellyRub();
-  const idlePointing = rebuildIdlePointing();
-  const floatingPointing = rebuildFloatingPointing();
-  const cozyReading = rebuildCozyReading();
+  const onlyArg = process.argv.find((a) => a.startsWith('--only='));
+  const onlySet = onlyArg
+    ? new Set(onlyArg.slice('--only='.length).split(',').map((s) => s.trim()))
+    : null;
+  const shouldRun = (key: string) => !onlySet || onlySet.has(key);
 
-  updateHeroManifest([
-    { clip: floating, family: 'floating', fileName: 'floating.json', heroIdx: 4 },
-    { clip: floatWalkFront, family: 'floating', fileName: 'walkFrontSmall.json', heroIdx: 4 },
-    { clip: floatWalkToFront, family: 'floating', fileName: 'floatWalkToFront.json', heroIdx: 5 },
-    { clip: happyPurr, family: 'idle', fileName: 'happyPurr.json', heroIdx: 5 },
-    { clip: curious, family: 'idle', fileName: 'headTiltCurious.json', heroIdx: 6 },
-    { clip: bellyRub, family: 'idle', fileName: 'idleBellyRub.json', heroIdx: 11 },
-    { clip: idlePointing, family: 'idle', fileName: 'idlePointing.json', heroIdx: 4 },
-    { clip: floatingPointing, family: 'floating', fileName: 'floatingPointing.json', heroIdx: 4 },
-    { clip: cozyReading, family: 'actions', fileName: 'cozyReading.json', heroIdx: 4 },
-  ]);
+  const updates: Array<{
+    clip: BakedAnimationClip;
+    family: string;
+    fileName: string;
+    heroIdx?: number;
+  }> = [];
+
+  if (shouldRun('floating'))
+    updates.push({ clip: rebuildFloatingFront(), family: 'floating', fileName: 'floating.json', heroIdx: 4 });
+  if (shouldRun('walkFrontSmall'))
+    updates.push({
+      clip: rebuildFloatWalkFront(),
+      family: 'floating',
+      fileName: 'walkFrontSmall.json',
+      heroIdx: 4,
+    });
+  if (shouldRun('floatWalkToFront'))
+    updates.push({
+      clip: rebuildFloatWalkToFront(),
+      family: 'floating',
+      fileName: 'floatWalkToFront.json',
+      heroIdx: 5,
+    });
+  if (shouldRun('happyPurr'))
+    updates.push({ clip: rebuildHappyPurr(), family: 'idle', fileName: 'happyPurr.json', heroIdx: 5 });
+  if (shouldRun('headTiltCurious'))
+    updates.push({
+      clip: rebuildHeadTiltCurious(),
+      family: 'idle',
+      fileName: 'headTiltCurious.json',
+      heroIdx: 6,
+    });
+  if (shouldRun('idleBellyRub'))
+    updates.push({
+      clip: rebuildBellyRub(),
+      family: 'idle',
+      fileName: 'idleBellyRub.json',
+      heroIdx: 11,
+    });
+  if (shouldRun('idlePointing'))
+    updates.push({
+      clip: rebuildIdlePointing(),
+      family: 'idle',
+      fileName: 'idlePointing.json',
+      heroIdx: 4,
+    });
+  if (shouldRun('floatingPointing'))
+    updates.push({
+      clip: rebuildFloatingPointing(),
+      family: 'floating',
+      fileName: 'floatingPointing.json',
+      heroIdx: 4,
+    });
+  if (shouldRun('cozyReading'))
+    updates.push({
+      clip: rebuildCozyReading(),
+      family: 'actions',
+      fileName: 'cozyReading.json',
+      heroIdx: 4,
+    });
+
+  updateHeroManifest(updates);
 }
 
 main();

@@ -7,8 +7,11 @@ import {
   RotateCcw,
   Sparkles,
   Square,
+  Volume2,
+  VolumeX,
   Zap,
 } from './icons';
+import { catSfxEngine, mapMascotActionToSfx } from '../utils/catSfxEngine';
 import type { MedicalScene } from '../types/medicalSvg';
 import {
   DEFAULT_EYELESS_CAT_PALETTE,
@@ -113,6 +116,12 @@ const QUICK_ACTIONS: Array<{
   { id: 'walk-pivot', label: 'Pivot', category: 'temporary', testId: 'mascot-action-walk-pivot' },
   { id: 'sneeze-shake', label: 'Sneeze', category: 'reaction', testId: 'mascot-action-sneeze-shake' },
   { id: 'startled-jump', label: 'Startled', category: 'reaction', testId: 'mascot-action-startled-jump' },
+  { id: 'crying', label: 'Cry', category: 'reaction', testId: 'mascot-action-crying' },
+  { id: 'annoyed', label: 'Annoyed', category: 'reaction', testId: 'mascot-action-annoyed' },
+  { id: 'laughing', label: 'Laugh', category: 'temporary', testId: 'mascot-action-laughing' },
+  { id: 'confused', label: 'Confused', category: 'temporary', testId: 'mascot-action-confused' },
+  { id: 'happy-happy', label: 'Happy Happy', category: 'temporary', testId: 'mascot-action-happy-happy' },
+  { id: 'nya-dance', label: 'Nya Dance', category: 'temporary', testId: 'mascot-action-nya-dance' },
 ];
 
 const FLOOR_BOTTOM_MARGIN_PX = 26;
@@ -349,9 +358,12 @@ export const RunningMascotStage = memo(function RunningMascotStage({
 }: RunningMascotStageProps) {
   const [isPlaying, setIsPlaying] = useState(true);
   const [vfxEnabled, setVfxEnabled] = useState(true);
+  const [sfxEnabled, setSfxEnabled] = useState(() => catSfxEngine.isEnabled());
   const [queueMode, setQueueMode] = useState(false);
   const [speedMultiplier, setSpeedMultiplier] = useState<number>(1);
   const [sizeId, setSizeId] = useState<(typeof MASCOT_SIZES)[number]['id']>('md');
+
+  useEffect(() => catSfxEngine.subscribe(setSfxEnabled), []);
 
   const initialController = useMemo(() => createInitialMascotControllerState('idle'), []);
   const controllerRef = useRef<MascotControllerState>(initialController);
@@ -1038,6 +1050,9 @@ export const RunningMascotStage = memo(function RunningMascotStage({
     targetLiftPx: number | null = null,
   ) => {
     if (previewClip || previewLoaderIdle) onExitClipPreview();
+    const cue = mapMascotActionToSfx(target);
+    catSfxEngine.play(cue);
+    void catSfxEngine.prefetchGeminiSfx(cue);
     const fromPersistent = controllerRef.current.previousPersistent;
     const reqIds = getRequiredClipIdsForCommand(target, fromPersistent);
     runWithRequiredClips(reqIds, () => {
@@ -1052,6 +1067,9 @@ export const RunningMascotStage = memo(function RunningMascotStage({
     useQueueOverride?: boolean,
   ) => {
     if (previewClip || previewLoaderIdle) onExitClipPreview();
+    const cue = mapMascotActionToSfx(action);
+    catSfxEngine.play(cue);
+    void catSfxEngine.prefetchGeminiSfx(cue);
     const curState = controllerRef.current;
     const fromPersistent = curState.previousPersistent;
     const reqIds = getRequiredClipIdsForCommand(action, fromPersistent);
@@ -1124,6 +1142,7 @@ export const RunningMascotStage = memo(function RunningMascotStage({
   const handleSetFacing = (dir: 'left' | 'right') => {
     const cur = controllerRef.current;
     if (cur.facing === dir) return;
+    catSfxEngine.play('click');
     // Cancel crossfade on explicit facing change so stationary states mirror cleanly,
     // while Walking and Running smoothly trigger (or mid-pivot re-curve!) their elastic C-curve turnaround!
     crossfadeRef.current = null;
@@ -1151,6 +1170,7 @@ export const RunningMascotStage = memo(function RunningMascotStage({
     }
     const resp = pickMascotClickResponse(controllerRef.current, clickCountRef.current++);
     if (resp.kind === 'fly-away') {
+      catSfxEngine.play('float');
       const reqIds = getRequiredClipIdsForCommand('float', controllerRef.current.previousPersistent);
       runWithRequiredClips(reqIds, () => {
         applyControllerUpdate((prev) =>
@@ -1391,6 +1411,54 @@ export const RunningMascotStage = memo(function RunningMascotStage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+          <button
+            type="button"
+            onClick={() => catSfxEngine.toggle()}
+            aria-pressed={sfxEnabled}
+            data-testid="mascot-sfx-toggle"
+            className={`inline-flex items-center gap-1 px-2 py-1 text-[10px] font-semibold uppercase tracking-wide rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
+              sfxEnabled
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white text-slate-500 border-slate-200 hover:text-slate-900'
+            }`}
+          >
+            {sfxEnabled ? <Volume2 className="w-3 h-3" /> : <VolumeX className="w-3 h-3" />}
+            SFX {sfxEnabled ? 'On' : 'Off'}
+          </button>
+
+          <div
+            className="inline-flex items-center gap-1"
+            role="group"
+            aria-label="Audio-only meow sound triggers"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                catSfxEngine.play('meow-soft');
+                void catSfxEngine.prefetchGeminiSfx('meow-soft');
+              }}
+              aria-label="Play normal soft meow SFX (audio only)"
+              data-testid="mascot-sfx-meow-soft"
+              className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Volume2 className="w-3 h-3 text-slate-500" />
+              Meow
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                catSfxEngine.play('meow-roll');
+                void catSfxEngine.prefetchGeminiSfx('meow-roll');
+              }}
+              aria-label="Play expressive rolled meowrgh SFX (audio only)"
+              data-testid="mascot-sfx-meow-roll"
+              className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Volume2 className="w-3 h-3 text-slate-500" />
+              Meowrgh
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => setVfxEnabled((v) => !v)}
