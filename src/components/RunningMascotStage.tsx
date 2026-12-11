@@ -40,6 +40,7 @@ import {
   controllerSetFacing,
   createInitialMascotControllerState,
   evaluateFlightBezier,
+  pickMascotClickResponse,
   stepMascotController,
 } from './mascot/MascotController';
 import {
@@ -83,8 +84,11 @@ const PERSISTENT_MODES: Array<{
   testId: string;
 }> = [
   { id: 'walk', label: 'Walk', testId: 'mascot-walk-btn' },
+  { id: 'walk-small', label: 'Small Walk', testId: 'mascot-walk-small-btn' },
   { id: 'run', label: 'Run', testId: 'mascot-run-toggle' },
   { id: 'float', label: 'Float', testId: 'mascot-float-btn' },
+  { id: 'pointing', label: 'Point', testId: 'mascot-pointing-btn' },
+  { id: 'studying', label: 'Study Book', testId: 'mascot-studying-btn' },
   { id: 'yarn-ball', label: 'Yarn Ball', testId: 'mascot-yarn-btn' },
   { id: 'stealth', label: 'Stealth', testId: 'mascot-stealth-btn' },
   { id: 'sleep', label: 'Sleep', testId: 'mascot-sleep-btn' },
@@ -104,12 +108,153 @@ const QUICK_ACTIONS: Array<{
   { id: 'hop', label: 'Hop', category: 'temporary', testId: 'mascot-action-hop' },
   { id: 'bat-sway', label: 'Bat Swat', category: 'temporary', testId: 'mascot-action-bat-sway' },
   { id: 'belly-rub', label: 'Belly Rub', category: 'temporary', testId: 'mascot-action-belly-rub' },
+  { id: 'curious', label: 'Curious', category: 'temporary', testId: 'mascot-action-curious' },
+  { id: 'purr', label: 'Purr', category: 'temporary', testId: 'mascot-action-purr' },
+  { id: 'study', label: 'Study Book', category: 'temporary', testId: 'mascot-action-study' },
   { id: 'walk-pivot', label: 'Pivot', category: 'temporary', testId: 'mascot-action-walk-pivot' },
   { id: 'sneeze-shake', label: 'Sneeze', category: 'reaction', testId: 'mascot-action-sneeze-shake' },
   { id: 'startled-jump', label: 'Startled', category: 'reaction', testId: 'mascot-action-startled-jump' },
 ];
 
 const FLOOR_BOTTOM_MARGIN_PX = 26;
+const IDLE_FRAME30_SETTLE_CLIP_IDS = new Set([
+  'cat-walking-to-idle',
+  'cat-running-to-idle',
+  'cat-landing',
+]);
+/** Fast ballistic & turnaround clips must cut cleanly without opacity ghosting (prevents double-cat frames on jump landing!). */
+const NO_CROSSFADE_CLIP_IDS = new Set([
+  'cat-idle-to-jumping',
+  'cat-running-to-jumping',
+  'cat-jumping-cycle',
+  'cat-landing',
+  'cat-landing-to-walking',
+  'cat-landing-to-running',
+  'cat-jumping-to-floating',
+  'cat-pouncing',
+  'cat-idle-to-startled-jump',
+  'cat-floating-and-curve',
+  'cat-float-walk-to-front',
+  'cat-floating-twirl',
+  'cat-walk-pivot',
+  'cat-run-pivot',
+]);
+
+function drawArcingYarnBall(
+  ctx: CanvasRenderingContext2D,
+  params: {
+    x: number;
+    groundY: number;
+    liftPx: number;
+    radius: number;
+    rotationRad: number;
+    travelDir: 1 | -1;
+    alpha: number;
+    inkColor: string;
+    shadowColor: string;
+  },
+): void {
+  const { x, groundY, liftPx, radius, rotationRad, travelDir, alpha, inkColor, shadowColor } = params;
+  if (alpha <= 0.01) return;
+  const y = groundY - radius - liftPx;
+  const elev = Math.min(1, Math.max(0, liftPx / 90));
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  // Ground shadow directly beneath the flying yarn ball
+  ctx.save();
+  ctx.globalAlpha = alpha * Math.max(0.14, 0.45 * (1 - elev * 0.58));
+  ctx.fillStyle = shadowColor;
+  ctx.beginPath();
+  ctx.ellipse(
+    x,
+    groundY + 0.8,
+    Math.max(4.5, radius * (1.05 - elev * 0.42)),
+    Math.max(1.5, radius * (0.28 - elev * 0.1)),
+    0,
+    0,
+    Math.PI * 2,
+  );
+  ctx.fill();
+  ctx.restore();
+
+  // Playful trailing loose yarn strand waving behind the ball
+  ctx.save();
+  ctx.beginPath();
+  const tailStartX = x - travelDir * radius * 0.72;
+  const tailStartY = y + radius * 0.25;
+  const wave = Math.sin(rotationRad * 2.2) * 4.5;
+  ctx.moveTo(tailStartX, tailStartY);
+  ctx.quadraticCurveTo(
+    tailStartX - travelDir * radius * 1.15,
+    tailStartY + wave + 3,
+    tailStartX - travelDir * radius * 2.05,
+    tailStartY - wave * 0.6 + 6,
+  );
+  ctx.strokeStyle = '#C8704B';
+  ctx.lineWidth = 2.4;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+  ctx.strokeStyle = inkColor;
+  ctx.lineWidth = 0.8;
+  ctx.stroke();
+  ctx.restore();
+
+  // Cel-shaded rotating terracotta yarn ball
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rotationRad);
+
+  // Base warm terracotta sphere
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
+  ctx.fillStyle = '#C8704B';
+  ctx.fill();
+
+  // Clipped inner shading, highlight, and curved yarn strands
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
+  ctx.clip();
+
+  // Lower-right cel shadow crescent
+  ctx.beginPath();
+  ctx.arc(radius * 0.28, radius * 0.3, radius * 0.96, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(138, 62, 34, 0.34)';
+  ctx.fill();
+
+  // Subtle upper-left highlight
+  ctx.beginPath();
+  ctx.ellipse(-radius * 0.32, -radius * 0.34, radius * 0.36, radius * 0.22, -0.5, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(246, 192, 162, 0.45)';
+  ctx.fill();
+
+  // Wrapped yarn grooves
+  ctx.strokeStyle = 'rgba(42, 34, 48, 0.52)';
+  ctx.lineWidth = 1.15;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(-radius * 0.42, 0, radius * 0.88, -0.95, 0.95);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(radius * 0.55, -radius * 0.1, radius * 0.86, Math.PI - 0.9, Math.PI + 0.9);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(0, radius * 0.58, radius * 0.86, -Math.PI * 0.82, -Math.PI * 0.18);
+  ctx.stroke();
+  ctx.restore();
+
+  // Crisp cel-ink outline
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
+  ctx.strokeStyle = inkColor;
+  ctx.lineWidth = 1.65;
+  ctx.stroke();
+
+  ctx.restore();
+  ctx.restore();
+}
 
 interface StageUiSnapshot {
   currentAnimation: MascotAnimationName;
@@ -228,6 +373,7 @@ export const RunningMascotStage = memo(function RunningMascotStage({
   const lastBlitRef = useRef<{ clipId: string; atlas: CompiledSpriteAtlas; frameIndex: number; flipX: boolean } | null>(null);
 
   const commandSeqRef = useRef(0);
+  const clickCountRef = useRef(0);
   const clipTuningMapRef = useRef(clipTuningMap);
   clipTuningMapRef.current = clipTuningMap;
 
@@ -314,13 +460,16 @@ export const RunningMascotStage = memo(function RunningMascotStage({
             vfx.triggerPounceImpact(x, groundY, dir);
             break;
           case 'startled-burst':
-            vfx.triggerStartledBurst(x, groundY);
+            vfx.triggerStartledBurst(x, groundY - ev.liftPx);
             break;
           case 'dash-puff':
             vfx.triggerDashPuff(x, groundY, dir, (ev.intensity ?? 1) > 0.7);
             break;
           case 'skid-stop':
             vfx.triggerSkidStop(x, groundY, dir);
+            break;
+          case 'pivot-curve':
+            vfx.triggerPivotCurve(x, groundY, dir, (ev.intensity ?? 1) > 0.9);
             break;
           case 'wall-bounce':
             vfx.triggerSkidStop(x, groundY, dir);
@@ -334,9 +483,26 @@ export const RunningMascotStage = memo(function RunningMascotStage({
               Boolean(ev.accent),
             );
             break;
+          case 'float-leap-launch':
+            vfx.triggerFloatLeapLaunch(
+              x - dir * 14,
+              groundY - ev.liftPx - 32,
+              ev.vxPx ?? dir * 120,
+              -(ev.vyPx ?? 20),
+            );
+            break;
+          case 'float-leap-recoil':
+            vfx.triggerFloatLeapRecoil(x, groundY - ev.liftPx - 30);
+            break;
           case 'yarn-glint':
             vfx.triggerYarnGlint(x, groundY, dir);
             break;
+          case 'yarn-hop': {
+            const targetX =
+              ev.targetXPct !== undefined ? (ev.targetXPct / 100) * stageW : x - dir * 88;
+            vfx.triggerYarnHop(x, targetX, groundY);
+            break;
+          }
         }
       }
     },
@@ -504,13 +670,18 @@ export const RunningMascotStage = memo(function RunningMascotStage({
 
       const liftPx = cfg.previewClip || cfg.previewLoaderIdle ? 0 : st.liftPx;
       const bankDeg = cfg.previewClip || cfg.previewLoaderIdle ? 0 : st.bankDeg;
+      const skewDeg = cfg.previewClip || cfg.previewLoaderIdle ? 0 : st.skewDeg;
+      const bodyScaleX = cfg.previewClip || cfg.previewLoaderIdle ? 1 : st.bodyScaleX;
+      const bodyScaleY = cfg.previewClip || cfg.previewLoaderIdle ? 1 : st.bodyScaleY;
       const anchorX = cfg.previewClip || cfg.previewLoaderIdle ? stageW * 0.5 : (st.xPct / 100) * stageW;
       const flipX = st.facing === 'left';
 
-      // Position Idle Loader Cat overlay & accessible hit button identically to canvas coordinates
-      const baselineOffsetPx = mascotHeightPx * (14 / 150);
+      // Position Idle Loader Cat overlay & accessible hit button cleanly on groundY:
+      // Loader Cat paws sit at y = 142.9 inside the 150-unit viewBox (7.1 units above bottom),
+      // so offsetting down by 7.1/150 lands paws pixel-exact on the floor rule with zero piercing.
+      const idleBaselineOffsetPx = mascotHeightPx * (7.1 / 150);
       const actorLeftPx = anchorX - mascotWidthPx * 0.5;
-      const actorBottomPx = FLOOR_BOTTOM_MARGIN_PX - baselineOffsetPx + liftPx;
+      const actorBottomPx = FLOOR_BOTTOM_MARGIN_PX - idleBaselineOffsetPx + liftPx;
 
       if (hitTargetRef.current) {
         hitTargetRef.current.style.width = `${mascotWidthPx}px`;
@@ -518,6 +689,8 @@ export const RunningMascotStage = memo(function RunningMascotStage({
         hitTargetRef.current.style.transform = `translate3d(${actorLeftPx.toFixed(1)}px, ${(-actorBottomPx).toFixed(1)}px, 0)`;
         hitTargetRef.current.dataset.jumpLift = String(Math.round(liftPx));
         hitTargetRef.current.dataset.bankDeg = bankDeg.toFixed(1);
+        hitTargetRef.current.dataset.skewDeg = skewDeg.toFixed(1);
+        hitTargetRef.current.dataset.yarnHop = st.yarnHopArc ? '1' : '0';
         hitTargetRef.current.dataset.vfxCount = String(vfx.activeCount);
         hitTargetRef.current.dataset.morphColor = cfg.unifiedPalette.coat;
       }
@@ -528,9 +701,10 @@ export const RunningMascotStage = memo(function RunningMascotStage({
           idleOverlayRef.current.style.pointerEvents = 'none';
           idleOverlayRef.current.style.width = `${mascotWidthPx}px`;
           idleOverlayRef.current.style.height = `${mascotHeightPx}px`;
-          const idleScaleX = (flipX ? 1 : -1) * vfx.scaleXSpring.v;
-          const idleScaleY = vfx.scaleYSpring.v;
-          idleOverlayRef.current.style.transform = `translate3d(${actorLeftPx.toFixed(1)}px, ${(-actorBottomPx).toFixed(1)}px, 0) scale(${idleScaleX.toFixed(3)}, ${idleScaleY.toFixed(3)})`;
+          const idleScaleX = (flipX ? 1 : -1) * vfx.scaleXSpring.v * bodyScaleX;
+          const idleScaleY = vfx.scaleYSpring.v * bodyScaleY;
+          const skewPart = Math.abs(skewDeg) > 0.05 ? ` skewX(${skewDeg.toFixed(2)}deg)` : '';
+          idleOverlayRef.current.style.transform = `translate3d(${actorLeftPx.toFixed(1)}px, ${(-actorBottomPx).toFixed(1)}px, 0)${skewPart} scale(${idleScaleX.toFixed(3)}, ${idleScaleY.toFixed(3)})`;
         } else {
           idleOverlayRef.current.style.opacity = '0';
         }
@@ -624,22 +798,35 @@ export const RunningMascotStage = memo(function RunningMascotStage({
 
         // Baked Cat Sprite Atlas Blit (0.05ms single GPU drawImage!)
         if (!isShowingIdleLoader && activeClip) {
+          const hideBakedYarnBall =
+            !cfg.previewClip &&
+            !cfg.previewLoaderIdle &&
+            Boolean(st.yarnHopArc) &&
+            activeClip.id === 'cat-playing-yarn-ball';
           const atlas = cache.getOrCompile(activeClip, {
             logicalCellWidth: 184,
             coatColor: cfg.coatColor,
             includeShadow: false,
+            includeProp: !hideBakedYarnBall,
             dpr: Math.max(1, Math.min(1.5, window.devicePixelRatio || 1.5)),
           });
 
-          // Trigger smooth 110ms canvas crossfade on clip switches (zero SVG filter lag!)
+          // Trigger brief canvas crossfade only on calm grounded transitions — NEVER on jump/landing/aerial/pivot clips (eliminates double-cat ghost frames!)
           if (lastBlitRef.current && lastBlitRef.current.clipId !== activeClip.id) {
-            crossfadeRef.current = {
-              atlas: lastBlitRef.current.atlas,
-              frameIndex: lastBlitRef.current.frameIndex,
-              flipX: lastBlitRef.current.flipX,
-              elapsedMs: 0,
-              durationMs: 110,
-            };
+            if (
+              NO_CROSSFADE_CLIP_IDS.has(lastBlitRef.current.clipId) ||
+              NO_CROSSFADE_CLIP_IDS.has(activeClip.id)
+            ) {
+              crossfadeRef.current = null;
+            } else {
+              crossfadeRef.current = {
+                atlas: lastBlitRef.current.atlas,
+                frameIndex: lastBlitRef.current.frameIndex,
+                flipX: lastBlitRef.current.flipX,
+                elapsedMs: 0,
+                durationMs: 75,
+              };
+            }
           }
           lastBlitRef.current = {
             clipId: activeClip.id,
@@ -648,7 +835,18 @@ export const RunningMascotStage = memo(function RunningMascotStage({
             flipX,
           };
 
-          const drawY = groundY - liftPx;
+          // Align settle-to-idle Frame 30 (exact Loader Cat paws at y=142.9) onto groundY
+          // so the handoff to Idle (Loader Cat) is pixel-exact with zero vertical jump or floor piercing.
+          const currentFrameObj =
+            activeClip.frames[activeFrameIndex % Math.max(1, activeClip.frames.length)];
+          const frame30AdjustPx =
+            currentFrameObj?.n === 30 && IDLE_FRAME30_SETTLE_CLIP_IDS.has(activeClip.id)
+              ? mascotHeightPx * (6.9 / 150)
+              : 0;
+          const drawY = groundY - liftPx - frame30AdjustPx;
+          const effScaleX = vfx.scaleXSpring.v * bodyScaleX;
+          const effScaleY = vfx.scaleYSpring.v * bodyScaleY;
+
           if (crossfadeRef.current) {
             const rawU = Math.min(1, crossfadeRef.current.elapsedMs / crossfadeRef.current.durationMs);
             const u = rawU * rawU * (3 - 2 * rawU);
@@ -660,8 +858,9 @@ export const RunningMascotStage = memo(function RunningMascotStage({
               heightPx: mascotHeightPx,
               flipX,
               rotationDeg: bankDeg,
-              scaleX: vfx.scaleXSpring.v,
-              scaleY: vfx.scaleYSpring.v,
+              skewDeg,
+              scaleX: effScaleX,
+              scaleY: effScaleY,
               alpha: 0.6 + 0.4 * u,
             });
             drawAtlasFrame(ctx, crossfadeRef.current.atlas, crossfadeRef.current.frameIndex, {
@@ -671,8 +870,9 @@ export const RunningMascotStage = memo(function RunningMascotStage({
               heightPx: mascotHeightPx,
               flipX: crossfadeRef.current.flipX,
               rotationDeg: bankDeg * 0.6,
-              scaleX: vfx.scaleXSpring.v,
-              scaleY: vfx.scaleYSpring.v,
+              skewDeg: skewDeg * 0.55,
+              scaleX: effScaleX,
+              scaleY: effScaleY,
               alpha: (1 - u) * 0.58,
             });
           } else {
@@ -683,12 +883,43 @@ export const RunningMascotStage = memo(function RunningMascotStage({
               heightPx: mascotHeightPx,
               flipX,
               rotationDeg: bankDeg,
-              scaleX: vfx.scaleXSpring.v,
-              scaleY: vfx.scaleYSpring.v,
+              skewDeg,
+              scaleX: effScaleX,
+              scaleY: effScaleY,
             });
           }
         } else {
           lastBlitRef.current = null;
+        }
+
+        // Playful arcing terracotta yarn ball hopping over to the opposite side
+        if (!cfg.previewClip && !cfg.previewLoaderIdle && st.yarnHopArc) {
+          const arc = st.yarnHopArc;
+          const u = Math.max(0, Math.min(1, arc.elapsedMs / Math.max(1, arc.durationMs)));
+          const uHoriz = 1 - Math.pow(1 - u, 1.32);
+          const ballX = ((arc.fromXPct + (arc.toXPct - arc.fromXPct) * uHoriz) / 100) * stageW;
+          let arcLift = 0;
+          if (u <= 0.86) {
+            const t = u / 0.86;
+            arcLift = 4 * t * (1 - t) * arc.peakHeightPx;
+          } else {
+            const bt = (u - 0.86) / 0.14;
+            arcLift = Math.sin(bt * Math.PI) * 5.5;
+          }
+          const travelDir: 1 | -1 = arc.toXPct >= arc.fromXPct ? 1 : -1;
+          const radius = Math.max(7.5, Math.min(12.5, mascotWidthPx * 0.068));
+          const fadeAlpha = u > 0.91 ? Math.max(0, (1 - u) / 0.09) : 1;
+          drawArcingYarnBall(ctx, {
+            x: ballX,
+            groundY,
+            liftPx: arcLift,
+            radius,
+            rotationRad: u * Math.PI * 3.6 * travelDir,
+            travelDir,
+            alpha: fadeAlpha,
+            inkColor: cfg.unifiedPalette.ink,
+            shadowColor: cfg.unifiedPalette.shadow,
+          });
         }
 
         // Sakuga VFX FRONT layer (impact starbursts, foreground puffs, shards, ticks, glints)
@@ -757,6 +988,34 @@ export const RunningMascotStage = memo(function RunningMascotStage({
     }
     apply();
   };
+
+  const warmPrefetchForCommand = useCallback(
+    (target: MascotAnimationName) => {
+      const fromPersistent = controllerRef.current.previousPersistent;
+      const reqIds = getRequiredClipIdsForCommand(target, fromPersistent);
+      const missing = reqIds.filter(
+        (id) => id !== IDLE_LOADER_CLIP_ID && !loadedClips[id] && !getCachedMascotClip(id),
+      );
+      if (missing.length > 0 && onEnsureClipIds) {
+        void onEnsureClipIds(missing);
+      }
+      // Pre-compile already-loaded primary clip into offscreen HiDPI atlas on hover so click is 0ms
+      const primaryId = reqIds[0];
+      if (primaryId && primaryId !== IDLE_LOADER_CLIP_ID) {
+        const clip = configRef.current.tunedClips[primaryId] ?? getCachedMascotClip(primaryId);
+        if (clip && clip.frames.length > 1) {
+          atlasCacheRef.current?.getOrCompile(clip, {
+            logicalCellWidth: 184,
+            coatColor: configRef.current.coatColor,
+            includeShadow: false,
+            includeProp: true,
+            dpr: Math.max(1, Math.min(1.5, window.devicePixelRatio || 1.5)),
+          });
+        }
+      }
+    },
+    [loadedClips, onEnsureClipIds],
+  );
 
   const applyControllerUpdate = useCallback(
     (updater: (prev: MascotControllerState) => MascotControllerState) => {
@@ -837,8 +1096,12 @@ export const RunningMascotStage = memo(function RunningMascotStage({
     const clickLiftPx = Math.max(0, Math.min(maxFlightLift, groundY - clickY - mascotHeightPx * 0.35));
 
     const curAnim = controllerRef.current.currentAnimation;
-    // Only swoop along a Bezier flight curve when ALREADY in floating mode so grounded floor clicks always walk/run predictably
-    if (isFloatAnimation(curAnim)) {
+    const isFloatingActive =
+      isFloatAnimation(curAnim) ||
+      (controllerRef.current.pendingPersistent !== null &&
+        isFloatAnimation(controllerRef.current.pendingPersistent));
+    // When floating, clicking anywhere on the stage launches an elastic recoily C-curve leap to that spot!
+    if (isFloatingActive) {
       const reqIds = getRequiredClipIdsForCommand('float', controllerRef.current.previousPersistent);
       if (previewClip || previewLoaderIdle) onExitClipPreview();
       runWithRequiredClips(reqIds, () => {
@@ -855,7 +1118,9 @@ export const RunningMascotStage = memo(function RunningMascotStage({
         ? 'stealth'
         : curAnim === 'run' || dist >= 34
           ? 'run'
-          : 'walk';
+          : dist < 18
+            ? 'walk-small'
+            : 'walk';
     handleSetPersistent(targetMode, clickXPct);
   };
 
@@ -863,15 +1128,15 @@ export const RunningMascotStage = memo(function RunningMascotStage({
     const cur = controllerRef.current;
     if (cur.facing === dir) return;
     // Cancel crossfade on explicit facing change so stationary states mirror cleanly,
-    // while Walking and Running smoothly trigger their 180-degree turnaround pivot clip!
+    // while Walking and Running smoothly trigger (or mid-pivot re-curve!) their elastic C-curve turnaround!
     crossfadeRef.current = null;
     const pivotClipId =
-      cur.currentAnimation === 'run'
+      cur.currentAnimation === 'run' || cur.previousPersistent === 'run'
         ? 'cat-run-pivot'
-        : cur.currentAnimation === 'walk'
+        : cur.currentAnimation === 'walk' || cur.previousPersistent === 'walk'
           ? 'cat-walk-pivot'
           : null;
-    if (pivotClipId && !cur.activeTransition) {
+    if (pivotClipId && (cur.currentAnimation === 'walk' || cur.currentAnimation === 'run')) {
       runWithRequiredClips([pivotClipId], () => {
         applyControllerUpdate((prev) => controllerSetFacing(prev, dir));
       });
@@ -887,16 +1152,17 @@ export const RunningMascotStage = memo(function RunningMascotStage({
       handleSetPersistent('walk');
       return;
     }
-    const cur = controllerRef.current.currentAnimation;
-    if (cur === 'idle' || cur === 'sleep' || cur === 'yarn-ball') {
-      handleSetPersistent('walk');
-    } else if (cur === 'walk') {
-      handleSetPersistent('run');
-    } else if (cur === 'run') {
-      handleTriggerAction('jump', false);
-    } else {
-      handleSetPersistent('idle');
+    const resp = pickMascotClickResponse(controllerRef.current, clickCountRef.current++);
+    if (resp.kind === 'fly-away') {
+      const reqIds = getRequiredClipIdsForCommand('float', controllerRef.current.previousPersistent);
+      runWithRequiredClips(reqIds, () => {
+        applyControllerUpdate((prev) =>
+          controllerFlyTo(prev, resp.targetXPct, resp.targetLiftPx),
+        );
+      });
+      return;
     }
+    handleTriggerAction(resp.action, false);
   };
 
   const currentDef = MASCOT_ANIMATIONS[uiSnap.currentAnimation];
@@ -906,6 +1172,13 @@ export const RunningMascotStage = memo(function RunningMascotStage({
     !previewClip &&
     !previewLoaderIdle &&
     (uiSnap.currentAnimation !== 'idle' || uiSnap.hasActiveTransition);
+
+  const isFloatModeActive =
+    !previewClip &&
+    !previewLoaderIdle &&
+    (isFloatAnimation(uiSnap.currentAnimation) ||
+      (uiSnap.pendingPersistent !== null && isFloatAnimation(uiSnap.pendingPersistent)) ||
+      (currentDef.category !== 'persistent' && isFloatAnimation(uiSnap.previousPersistent)));
 
   const statusText = previewLoaderIdle
     ? 'Idle (Loader Cat)'
@@ -960,11 +1233,14 @@ export const RunningMascotStage = memo(function RunningMascotStage({
             const active =
               !previewClip &&
               !previewLoaderIdle &&
-              (uiSnap.currentAnimation === mode.id || uiSnap.pendingPersistent === mode.id);
+              (mode.id === 'float'
+                ? isFloatModeActive
+                : uiSnap.currentAnimation === mode.id || uiSnap.pendingPersistent === mode.id);
             return (
               <button
                 key={mode.id}
                 type="button"
+                onPointerEnter={() => warmPrefetchForCommand(mode.id)}
                 onClick={() => handleSetPersistent(mode.id)}
                 aria-pressed={active}
                 data-testid={mode.testId}
@@ -1097,6 +1373,7 @@ export const RunningMascotStage = memo(function RunningMascotStage({
               <button
                 key={act.id}
                 type="button"
+                onPointerEnter={() => warmPrefetchForCommand(act.id)}
                 onClick={(e) => handleTriggerAction(act.id, e.shiftKey ? true : undefined)}
                 aria-pressed={isActive}
                 data-testid={act.testId}
@@ -1195,6 +1472,166 @@ export const RunningMascotStage = memo(function RunningMascotStage({
         </div>
       </div>
 
+      {/* Contextual Row 2B: Floating Sub-States (Idle Front, Floating Walk, Elastic Leap, Floating Stretch) */}
+      {isFloatModeActive && (
+        <div
+          className="px-4 sm:px-5 py-2 border-b border-indigo-100 bg-indigo-50/50 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+          data-testid="mascot-floating-substates-bar"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10px] font-semibold uppercase tracking-wide text-indigo-500 mr-0.5">
+              Float States
+            </span>
+            <button
+              type="button"
+              onPointerEnter={() => warmPrefetchForCommand('float-front')}
+              onClick={() => handleSetPersistent('float-front')}
+              aria-pressed={
+                uiSnap.currentAnimation === 'float-front' ||
+                uiSnap.pendingPersistent === 'float-front' ||
+                (uiSnap.currentAnimation === 'float' && uiSnap.activeClipId === 'cat-floating')
+              }
+              data-testid="mascot-float-idle-btn"
+              className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer border ${
+                uiSnap.currentAnimation === 'float-front' || uiSnap.pendingPersistent === 'float-front'
+                  ? 'bg-indigo-600 text-white border-indigo-600'
+                  : 'bg-white text-slate-700 border-indigo-200/80 hover:bg-indigo-50'
+              }`}
+            >
+              Idle (Front)
+            </button>
+            <button
+              type="button"
+              onPointerEnter={() => warmPrefetchForCommand('float')}
+              onClick={() => handleSetPersistent('float')}
+              aria-pressed={
+                (uiSnap.currentAnimation === 'float' && uiSnap.activeClipId === 'cat-floating-loop') ||
+                uiSnap.pendingPersistent === 'float'
+              }
+              data-testid="mascot-float-walk-btn"
+              className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer border ${
+                (uiSnap.currentAnimation === 'float' && uiSnap.activeClipId !== 'cat-floating-and-curve') ||
+                uiSnap.pendingPersistent === 'float'
+                  ? 'bg-indigo-600 text-white border-indigo-600'
+                  : 'bg-white text-slate-700 border-indigo-200/80 hover:bg-indigo-50'
+              }`}
+            >
+              Float Walk
+            </button>
+            <button
+              type="button"
+              onClick={() => handleTriggerAction('float-leap', false)}
+              aria-pressed={
+                uiSnap.currentAnimation === 'float-leap' ||
+                uiSnap.activeClipId === 'cat-floating-and-curve'
+              }
+              data-testid="mascot-float-leap-btn"
+              className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer border ${
+                uiSnap.currentAnimation === 'float-leap' ||
+                uiSnap.activeClipId === 'cat-floating-and-curve'
+                  ? 'bg-indigo-600 text-white border-indigo-600'
+                  : 'bg-white text-slate-700 border-indigo-200/80 hover:bg-indigo-50'
+              }`}
+            >
+              Elastic Leap
+            </button>
+            <button
+              type="button"
+              onPointerEnter={() => warmPrefetchForCommand('float-stretch')}
+              onClick={() => handleTriggerAction('float-stretch', false)}
+              aria-pressed={
+                uiSnap.currentAnimation === 'float-stretch' ||
+                uiSnap.activeClipId === 'cat-floating-c-stretch'
+              }
+              data-testid="mascot-float-stretch-btn"
+              className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer border ${
+                uiSnap.currentAnimation === 'float-stretch' ||
+                uiSnap.activeClipId === 'cat-floating-c-stretch'
+                  ? 'bg-indigo-600 text-white border-indigo-600'
+                  : 'bg-white text-slate-700 border-indigo-200/80 hover:bg-indigo-50'
+              }`}
+            >
+              Float Stretch
+            </button>
+            <button
+              type="button"
+              onPointerEnter={() => warmPrefetchForCommand('float-front-stretch')}
+              onClick={() => handleTriggerAction('float-front-stretch', false)}
+              aria-pressed={
+                uiSnap.currentAnimation === 'float-front-stretch' ||
+                uiSnap.activeClipId === 'cat-floating-front-stretch'
+              }
+              data-testid="mascot-float-front-stretch-btn"
+              className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer border ${
+                uiSnap.currentAnimation === 'float-front-stretch' ||
+                uiSnap.activeClipId === 'cat-floating-front-stretch'
+                  ? 'bg-indigo-600 text-white border-indigo-600'
+                  : 'bg-white text-slate-700 border-indigo-200/80 hover:bg-indigo-50'
+              }`}
+            >
+              Stretch (Front)
+            </button>
+            <button
+              type="button"
+              onPointerEnter={() => warmPrefetchForCommand('float-front-play')}
+              onClick={() => handleTriggerAction('float-front-play', false)}
+              aria-pressed={
+                uiSnap.currentAnimation === 'float-front-play' ||
+                uiSnap.activeClipId === 'cat-floating-front-play'
+              }
+              data-testid="mascot-float-front-play-btn"
+              className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer border ${
+                uiSnap.currentAnimation === 'float-front-play' ||
+                uiSnap.activeClipId === 'cat-floating-front-play'
+                  ? 'bg-indigo-600 text-white border-indigo-600'
+                  : 'bg-white text-slate-700 border-indigo-200/80 hover:bg-indigo-50'
+              }`}
+            >
+              Float Play (Front)
+            </button>
+            <button
+              type="button"
+              onPointerEnter={() => warmPrefetchForCommand('float-twirl')}
+              onClick={() => handleTriggerAction('float-twirl', false)}
+              aria-pressed={
+                uiSnap.currentAnimation === 'float-twirl' ||
+                uiSnap.activeClipId === 'cat-floating-twirl'
+              }
+              data-testid="mascot-float-twirl-btn"
+              className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer border ${
+                uiSnap.currentAnimation === 'float-twirl' ||
+                uiSnap.activeClipId === 'cat-floating-twirl'
+                  ? 'bg-indigo-600 text-white border-indigo-600'
+                  : 'bg-white text-slate-700 border-indigo-200/80 hover:bg-indigo-50'
+              }`}
+            >
+              Float Twirl
+            </button>
+            <button
+              type="button"
+              onPointerEnter={() => warmPrefetchForCommand('float-pointing')}
+              onClick={() => handleSetPersistent('float-pointing')}
+              aria-pressed={
+                uiSnap.currentAnimation === 'float-pointing' ||
+                uiSnap.activeClipId === 'cat-floating-pointing'
+              }
+              data-testid="mascot-float-point-btn"
+              className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer border ${
+                uiSnap.currentAnimation === 'float-pointing' ||
+                uiSnap.activeClipId === 'cat-floating-pointing'
+                  ? 'bg-indigo-600 text-white border-indigo-600'
+                  : 'bg-white text-slate-700 border-indigo-200/80 hover:bg-indigo-50'
+              }`}
+            >
+              Float Point
+            </button>
+          </div>
+          <span className="text-[11px] text-indigo-700/80">
+            Click anywhere in the sky to leap elastically
+          </span>
+        </div>
+      )}
+
       {/* Interactive Sky & Floor 60fps HiDPI Canvas Stage */}
       <div
         ref={stageRef}
@@ -1221,7 +1658,7 @@ export const RunningMascotStage = memo(function RunningMascotStage({
         <div
           ref={idleOverlayRef}
           className="absolute bottom-0 left-0 pointer-events-none will-change-transform flex items-end justify-center overflow-visible"
-          style={{ transformOrigin: '50% 91%' }}
+          style={{ transformOrigin: '50% 95.3%' }}
         >
           {loaderCatScene?.rigged && (
             <Illustration

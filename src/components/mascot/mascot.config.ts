@@ -29,6 +29,15 @@ export const MASCOT_ANIMATIONS: Readonly<Record<MascotAnimationName, MascotAnima
     interruptible: true,
     moveSpeedPx: 0,
   },
+  pointing: {
+    name: 'pointing',
+    label: 'Pointing Loop',
+    category: 'persistent',
+    clipId: 'cat-idle-pointing',
+    priority: 2,
+    interruptible: true,
+    moveSpeedPx: 0,
+  },
   walk: {
     name: 'walk',
     label: 'Walking',
@@ -37,6 +46,15 @@ export const MASCOT_ANIMATIONS: Readonly<Record<MascotAnimationName, MascotAnima
     priority: 2,
     interruptible: true,
     moveSpeedPx: 98,
+  },
+  'walk-small': {
+    name: 'walk-small',
+    label: 'Small Front Walk',
+    category: 'persistent',
+    clipId: 'cat-walk-front-small',
+    priority: 2,
+    interruptible: true,
+    moveSpeedPx: 74,
   },
   run: {
     name: 'run',
@@ -49,49 +67,68 @@ export const MASCOT_ANIMATIONS: Readonly<Record<MascotAnimationName, MascotAnima
   },
   float: {
     name: 'float',
-    label: 'Floating Flight',
+    label: 'Floating Walk',
     category: 'persistent',
     clipId: 'cat-floating-loop',
     priority: 2,
     interruptible: true,
-    moveSpeedPx: 118,
-    hoverLiftPx: 72,
+    moveSpeedPx: 92,
+    hoverLiftPx: 74,
   },
   'float-front': {
     name: 'float-front',
-    label: 'Floating (Front)',
+    label: 'Idle Floating (Front)',
     category: 'persistent',
     clipId: 'cat-floating',
     priority: 2,
     interruptible: true,
-    moveSpeedPx: 64,
-    hoverLiftPx: 64,
+    moveSpeedPx: 0,
+    hoverLiftPx: 76,
+  },
+  'float-pointing': {
+    name: 'float-pointing',
+    label: 'Float Pointing Loop',
+    category: 'persistent',
+    clipId: 'cat-floating-pointing',
+    priority: 2,
+    interruptible: true,
+    moveSpeedPx: 0,
+    hoverLiftPx: 76,
   },
   'float-curve': {
     name: 'float-curve',
-    label: 'Floating & Curving',
+    label: 'Floating Leap',
     category: 'persistent',
     clipId: 'cat-floating-and-curve',
     priority: 2,
     interruptible: true,
-    moveSpeedPx: 128,
-    hoverLiftPx: 78,
+    moveSpeedPx: 145,
+    hoverLiftPx: 80,
   },
   'float-c-stretch': {
     name: 'float-c-stretch',
-    label: 'Floating C-Stretch',
+    label: 'Floating Stretch',
     category: 'persistent',
     clipId: 'cat-floating-c-stretch',
     priority: 2,
     interruptible: true,
-    moveSpeedPx: 88,
-    hoverLiftPx: 84,
+    moveSpeedPx: 0,
+    hoverLiftPx: 76,
   },
   'yarn-ball': {
     name: 'yarn-ball',
     label: 'Yarn Ball Loop',
     category: 'persistent',
     clipId: 'cat-playing-yarn-ball',
+    priority: 2,
+    interruptible: true,
+    moveSpeedPx: 0,
+  },
+  studying: {
+    name: 'studying',
+    label: 'Cozy Studying',
+    category: 'persistent',
+    clipId: 'cat-cozy-reading',
     priority: 2,
     interruptible: true,
     moveSpeedPx: 0,
@@ -181,22 +218,22 @@ export const MASCOT_ANIMATIONS: Readonly<Record<MascotAnimationName, MascotAnima
   },
   'walk-pivot': {
     name: 'walk-pivot',
-    label: 'Walk Pivot',
+    label: 'Walk C-Pivot',
     category: 'temporary',
     clipId: 'cat-walk-pivot',
     priority: 3,
     interruptible: false,
-    moveSpeedPx: 36,
+    moveSpeedPx: 42,
     flipsOnComplete: true,
   },
   'run-pivot': {
     name: 'run-pivot',
-    label: 'Run Skid Pivot',
+    label: 'Run C-Pivot',
     category: 'temporary',
     clipId: 'cat-run-pivot',
     priority: 3,
     interruptible: false,
-    moveSpeedPx: 95,
+    moveSpeedPx: 108,
     flipsOnComplete: true,
   },
   'bat-sway': {
@@ -216,6 +253,102 @@ export const MASCOT_ANIMATIONS: Readonly<Record<MascotAnimationName, MascotAnima
     priority: 3,
     interruptible: true,
     moveSpeedPx: 0,
+  },
+  curious: {
+    name: 'curious',
+    label: 'Curious Head Tilt',
+    category: 'temporary',
+    clipId: 'cat-head-tilt-curious',
+    priority: 3,
+    interruptible: true,
+    moveSpeedPx: 0,
+  },
+  purr: {
+    name: 'purr',
+    label: 'Happy Purr & Knead',
+    category: 'temporary',
+    clipId: 'cat-happy-purr',
+    priority: 3,
+    interruptible: true,
+    moveSpeedPx: 0,
+  },
+  study: {
+    name: 'study',
+    label: 'Cozy Studying',
+    category: 'temporary',
+    clipId: 'cat-cozy-reading',
+    priority: 3,
+    interruptible: true,
+    moveSpeedPx: 0,
+  },
+  'float-leap': {
+    name: 'float-leap',
+    label: 'Floating Leap',
+    category: 'temporary',
+    clipId: 'cat-floating-and-curve',
+    priority: 4,
+    interruptible: false,
+    moveSpeedPx: 185,
+    hoverLiftPx: 78,
+  },
+  'float-stretch': {
+    name: 'float-stretch',
+    label: 'Floating Stretch',
+    category: 'temporary',
+    clipId: 'cat-floating-c-stretch',
+    priority: 4,
+    interruptible: true,
+    moveSpeedPx: 0,
+    hoverLiftPx: 76,
+  },
+  'float-front-stretch': {
+    name: 'float-front-stretch',
+    label: 'Float Stretch (Front)',
+    category: 'temporary',
+    clipId: 'cat-floating-front-stretch',
+    priority: 4,
+    interruptible: true,
+    moveSpeedPx: 0,
+    hoverLiftPx: 76,
+  },
+  'float-front-play': {
+    name: 'float-front-play',
+    label: 'Float Play (Front)',
+    category: 'temporary',
+    clipId: 'cat-floating-front-play',
+    priority: 4,
+    interruptible: true,
+    moveSpeedPx: 0,
+    hoverLiftPx: 76,
+  },
+  'float-twirl': {
+    name: 'float-twirl',
+    label: 'Float Twirl (Joy)',
+    category: 'temporary',
+    clipId: 'cat-floating-twirl',
+    priority: 4,
+    interruptible: true,
+    moveSpeedPx: 0,
+    hoverLiftPx: 78,
+  },
+  'idle-point': {
+    name: 'idle-point',
+    label: 'Idle Pointing',
+    category: 'temporary',
+    clipId: 'cat-idle-pointing',
+    priority: 3,
+    interruptible: true,
+    moveSpeedPx: 0,
+  },
+  'float-point': {
+    name: 'float-point',
+    label: 'Float Pointing',
+    category: 'temporary',
+    clipId: 'cat-floating-pointing',
+    priority: 4,
+    interruptible: true,
+    moveSpeedPx: 0,
+    hoverLiftPx: 76,
   },
 
   // ── REACTIONS (higher priority expressive bursts that return to previous persistent state) ──
@@ -241,10 +374,13 @@ export const MASCOT_ANIMATIONS: Readonly<Record<MascotAnimationName, MascotAnima
 
 export const PERSISTENT_ANIMATION_LIST: PersistentAnimationName[] = [
   'idle',
+  'pointing',
   'walk',
+  'walk-small',
   'run',
   'float',
   'yarn-ball',
+  'studying',
   'stealth',
   'sleep',
 ];
@@ -258,8 +394,18 @@ export const TEMPORARY_ACTION_LIST: TemporaryActionName[] = [
   'hop',
   'bat-sway',
   'belly-rub',
+  'curious',
+  'purr',
+  'study',
   'walk-pivot',
   'play-yarn',
+  'float-leap',
+  'float-stretch',
+  'float-front-stretch',
+  'float-front-play',
+  'float-twirl',
+  'idle-point',
+  'float-point',
 ];
 
 export const REACTION_ANIMATION_LIST: ReactionAnimationName[] = [
@@ -271,13 +417,26 @@ export function isFloatAnimation(name: MascotAnimationName): boolean {
   return (
     name === 'float' ||
     name === 'float-front' ||
+    name === 'float-pointing' ||
     name === 'float-curve' ||
-    name === 'float-c-stretch'
+    name === 'float-c-stretch' ||
+    name === 'float-leap' ||
+    name === 'float-stretch' ||
+    name === 'float-front-stretch' ||
+    name === 'float-front-play' ||
+    name === 'float-twirl' ||
+    name === 'float-point'
   );
 }
 
 function isIdleLike(name: PersistentAnimationName): boolean {
-  return name === 'idle' || name === 'idle-standing' || name === 'yarn-ball';
+  return (
+    name === 'idle' ||
+    name === 'idle-standing' ||
+    name === 'pointing' ||
+    name === 'yarn-ball' ||
+    name === 'studying'
+  );
 }
 
 /**
@@ -290,6 +449,37 @@ export function resolvePersistentTransitionChain(
 ): MascotTransitionStep[] {
   if (from === to) return [];
 
+  // Smooth Nano Banana 3 turn between side Floating Walk / Leap and front-facing Idle Floating / Float Pointing!
+  if (
+    (from === 'float' || from === 'float-curve') &&
+    (to === 'float-front' || to === 'float-pointing')
+  ) {
+    return [
+      {
+        clipId: 'cat-float-walk-to-front',
+        label: 'Float Walk to Front Idle',
+        moveSpeedPx: 22,
+      },
+    ];
+  }
+  if (
+    (from === 'float-front' || from === 'float-pointing') &&
+    (to === 'float' || to === 'float-curve')
+  ) {
+    return [
+      {
+        clipId: 'cat-float-walk-to-front',
+        label: 'Front Idle to Float Walk',
+        moveSpeedPx: 22,
+        reverse: true,
+        startFrameIndex: 12,
+      },
+    ];
+  }
+
+  // Switching between other floating persistent states is instant & airborne
+  if (isFloatAnimation(from) && isFloatAnimation(to)) return [];
+
   // Yarn ball enters/exits cleanly via Idle when coming from moving/sleeping/floating states
   if (to === 'yarn-ball') {
     if (isIdleLike(from)) return [];
@@ -298,6 +488,26 @@ export function resolvePersistentTransitionChain(
   if (from === 'yarn-ball') {
     if (to === 'idle' || to === 'idle-standing') return [];
     return resolvePersistentTransitionChain('idle', to);
+  }
+
+  // Small Front Walk matches Front Idle's silhouette so entering/leaving Idle or Walk is seamless
+  if ((isIdleLike(from) || from === 'walk') && to === 'walk-small') {
+    return [];
+  }
+  if (from === 'walk-small' && (isIdleLike(to) || to === 'walk')) {
+    return [];
+  }
+  if (from === 'walk-small' && to === 'run') {
+    return [{ clipId: 'cat-walking-to-running', label: 'Walking to Running', moveSpeedPx: 170 }];
+  }
+  if (from === 'run' && to === 'walk-small') {
+    return [{ clipId: 'cat-running-to-walking', label: 'Running to Walking', moveSpeedPx: 145 }];
+  }
+  if (from === 'walk-small' && isFloatAnimation(to)) {
+    return [{ clipId: 'cat-idle-to-floating', label: 'Idle to Floating', moveSpeedPx: 0 }];
+  }
+  if (isFloatAnimation(from) && to === 'walk-small') {
+    return [{ clipId: 'cat-floating-to-idle', label: 'Floating to Idle', moveSpeedPx: 0 }];
   }
 
   // Direct locomotion & posture transitions
@@ -406,6 +616,105 @@ export function resolveActionClipChain(
   action: TemporaryActionName | ReactionAnimationName,
   fromPersistent: PersistentAnimationName,
 ): MascotTransitionStep[] {
+  // Contextual aerial actions when already floating!
+  if (action === 'stretch' && isFloatAnimation(fromPersistent)) {
+    if (fromPersistent === 'float-front') {
+      return [
+        {
+          clipId: 'cat-floating-front-stretch',
+          label: 'Float Stretch (Front)',
+          moveSpeedPx: 0,
+          repeatSection: { startFrac: 0.25, endFrac: 0.66, count: 2, pingPong: true },
+        },
+      ];
+    }
+    return [
+      {
+        clipId: 'cat-floating-c-stretch',
+        label: 'Floating Stretch',
+        moveSpeedPx: 0,
+        repeatSection: { startFrac: 0.18, endFrac: 0.62, count: 2, pingPong: true },
+      },
+    ];
+  }
+
+  if (
+    action === 'float-stretch' ||
+    action === 'float-front-stretch' ||
+    action === 'float-front-play' ||
+    action === 'float-twirl' ||
+    action === 'float-point'
+  ) {
+    const steps: MascotTransitionStep[] = [];
+    if (!isFloatAnimation(fromPersistent)) {
+      if (fromPersistent === 'sleep') {
+        steps.push({ clipId: 'cat-wake-from-nap', label: 'Wake From Nap', moveSpeedPx: 0 });
+      }
+      steps.push(
+        fromPersistent === 'walk' || fromPersistent === 'run'
+          ? { clipId: 'cat-jumping-to-floating', label: 'Jumping to Floating', moveSpeedPx: 125 }
+          : { clipId: 'cat-idle-to-floating', label: 'Idle to Floating', moveSpeedPx: 0 },
+      );
+    }
+    if (action === 'float-front-stretch') {
+      steps.push({
+        clipId: 'cat-floating-front-stretch',
+        label: 'Float Stretch (Front)',
+        moveSpeedPx: 0,
+        repeatSection: { startFrac: 0.30, endFrac: 0.64, count: 2, pingPong: true },
+      });
+    } else if (action === 'float-front-play') {
+      steps.push({
+        clipId: 'cat-floating-front-play',
+        label: 'Float Play (Front)',
+        moveSpeedPx: 0,
+        repeatSection: { startFrac: 0.18, endFrac: 0.68, count: 2, pingPong: true },
+      });
+    } else if (action === 'float-twirl') {
+      steps.push({
+        clipId: 'cat-floating-twirl',
+        label: 'Float Twirl (Joy)',
+        moveSpeedPx: 0,
+        repeatSection: { startFrac: 0.14, endFrac: 0.82, count: 1, pingPong: false },
+      });
+    } else if (action === 'float-point') {
+      steps.push({
+        clipId: 'cat-floating-pointing',
+        label: 'Float Pointing Loop',
+        moveSpeedPx: 0,
+        repeatSection: { startFrac: 0.0, endFrac: 1.0, count: 4, pingPong: false },
+      });
+    } else {
+      steps.push({
+        clipId: 'cat-floating-c-stretch',
+        label: 'Floating Stretch',
+        moveSpeedPx: 0,
+        repeatSection: { startFrac: 0.18, endFrac: 0.62, count: 2, pingPong: true },
+      });
+    }
+    return steps;
+  }
+
+  if (action === 'float-leap' || (action === 'jump' && isFloatAnimation(fromPersistent))) {
+    const steps: MascotTransitionStep[] = [];
+    if (!isFloatAnimation(fromPersistent)) {
+      if (fromPersistent === 'sleep') {
+        steps.push({ clipId: 'cat-wake-from-nap', label: 'Wake From Nap', moveSpeedPx: 0 });
+      }
+      steps.push(
+        fromPersistent === 'walk' || fromPersistent === 'run'
+          ? { clipId: 'cat-jumping-to-floating', label: 'Jumping to Floating', moveSpeedPx: 125 }
+          : { clipId: 'cat-idle-to-floating', label: 'Idle to Floating', moveSpeedPx: 0 },
+      );
+    }
+    steps.push({
+      clipId: 'cat-floating-and-curve',
+      label: 'Floating Leap',
+      moveSpeedPx: 185,
+    });
+    return steps;
+  }
+
   if (action === 'jump') {
     const takeoff: MascotTransitionStep =
       fromPersistent === 'run'
@@ -442,19 +751,12 @@ export function resolveActionClipChain(
               moveSpeedPx: 98,
               isJumpArc: 'landing',
             }
-          : isFloatAnimation(fromPersistent)
-            ? {
-                clipId: 'cat-jumping-to-floating',
-                label: 'Jumping to Floating',
-                moveSpeedPx: 125,
-                isJumpArc: 'landing',
-              }
-            : {
-                clipId: 'cat-landing',
-                label: 'Landing',
-                moveSpeedPx: 150,
-                isJumpArc: 'landing',
-              };
+          : {
+              clipId: 'cat-landing',
+              label: 'Landing',
+              moveSpeedPx: 150,
+              isJumpArc: 'landing',
+            };
     return [takeoff, airborne, landing];
   }
 
@@ -468,6 +770,25 @@ export function resolveActionClipChain(
     ];
   }
 
+  const ELONGATED_ACTION_REPEATS: Partial<
+    Record<TemporaryActionName | ReactionAnimationName, MascotTransitionStep['repeatSection']>
+  > = {
+    // Deep relieving stretch: combined with clip poseHolds (High-Arch F7..F10 + Front-Bow F15..F19) for soothing linger!
+    stretch: { startFrac: 0.20, endFrac: 0.80, count: 1, pingPong: true },
+    groom: { startFrac: 0.14, endFrac: 0.84, count: 3, pingPong: false },
+    // Strictly loop ONLY the belly-up rolling frames (idx 3..7 of 12f), playing getting-up (idx 8..11) ONCE at the end!
+    'roll-over': { startFrac: 0.27, endFrac: 0.64, count: 3, pingPong: true },
+    'bat-sway': { startFrac: 0.08, endFrac: 0.86, count: 3, pingPong: false },
+    // Strictly loop ONLY the 16f seamless silky-tail belly-up wiggle frames (idx 7..22 of 30f), playing roll-up (idx 23..29) ONCE at the end!
+    'belly-rub': { startFrac: 0.245, endFrac: 0.76, count: 2, pingPong: false },
+    'play-yarn': { startFrac: 0.10, endFrac: 0.88, count: 2, pingPong: false },
+    // Long-lasting sustainable pointing & expressive loops!
+    'idle-point': { startFrac: 0.0, endFrac: 1.0, count: 4, pingPong: false },
+    curious: { startFrac: 0.0, endFrac: 1.0, count: 3, pingPong: false },
+    purr: { startFrac: 0.0, endFrac: 1.0, count: 4, pingPong: false },
+    study: { startFrac: 0.0, endFrac: 1.0, count: 3, pingPong: false },
+  };
+
   const def = MASCOT_ANIMATIONS[action];
   const steps: MascotTransitionStep[] = [];
   if (fromPersistent === 'sleep') {
@@ -477,6 +798,8 @@ export function resolveActionClipChain(
     clipId: def.clipId,
     label: def.label,
     moveSpeedPx: def.moveSpeedPx,
+    flipsOnComplete: def.flipsOnComplete,
+    repeatSection: ELONGATED_ACTION_REPEATS[action],
   });
   return steps;
 }
@@ -494,15 +817,23 @@ export function getRequiredClipIdsForCommand(
   if (def.clipId !== IDLE_LOADER_CLIP_ID) {
     ids.add(def.clipId);
   }
-  // Curvy flight dynamically blends across loop, curving, and C-stretch aerial clips!
-  if (target === 'float') {
+  // Floating dynamically blends across front idle, floating walk, float-walk->front turn, elastic leap, mid-air stretches, play & pointing!
+  if (isFloatAnimation(target) || isFloatAnimation(fromPersistent)) {
+    ids.add('cat-floating');
     ids.add('cat-floating-loop');
+    ids.add('cat-float-walk-to-front');
     ids.add('cat-floating-and-curve');
     ids.add('cat-floating-c-stretch');
+    ids.add('cat-floating-front-stretch');
+    ids.add('cat-floating-front-play');
+    ids.add('cat-floating-pointing');
   }
-  // Walking and running automatically play 180-degree turnaround pivots when reversing direction
+  // Walking and running automatically play 180-degree C-curve turnaround pivots when reversing direction
   if (target === 'walk') {
     ids.add('cat-walk-pivot');
+    ids.add('cat-walk-front-small');
+  } else if (target === 'walk-small') {
+    ids.add('cat-walk-front-small');
   } else if (target === 'run') {
     ids.add('cat-run-pivot');
   }

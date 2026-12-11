@@ -1470,6 +1470,185 @@ export class SakugaVfxEngine {
     });
   }
 
+  /**
+   * Elastic magical leap launch: rubbery stretch impulse + celestial air donut + tilted magic halo + speed streaks
+   */
+  triggerFloatLeapLaunch(x: number, y: number, vx: number, vy: number): void {
+    this.scaleXSpring.impulse(2.15);
+    this.scaleYSpring.impulse(-1.45);
+
+    const ang = Math.atan2(vy, vx || 1);
+    const trailVx = -Math.cos(ang) * 32;
+    const trailVy = -Math.sin(ang) * 26;
+
+    this.spawnDonut(x - Math.cos(ang) * 14, y + 4, {
+      vx: trailVx * 0.45,
+      vy: trailVy * 0.45,
+      rx: 14,
+      ry: 7.5,
+      rot: ang + Math.PI * 0.5,
+      life: 0.5,
+      lw: 1.35,
+      layer: 'back',
+    });
+    this.spawnMagicRing(x, y + 4, {
+      vx: trailVx * 0.2,
+      vy: trailVy * 0.2,
+      rx0: 10,
+      rx1: 42,
+      ryRatio: 0.42,
+      rot: ang * 0.35,
+      lw: 2.0,
+      life: 0.52,
+      colorKey: 'magic',
+      layer: 'back',
+    });
+    this.spawnLines(x - Math.cos(ang) * 12, y, {
+      angle: ang + Math.PI,
+      count: 4,
+      len: 36,
+      speed: 58,
+      life: 0.26,
+      layer: 'back',
+    });
+    this.spawnMagicMotes(x, y, {
+      count: 5,
+      vx: trailVx * 0.5,
+      vy: trailVy * 0.5 - 6,
+      spread: 32,
+      life: 0.78,
+      layer: 'front',
+    });
+    this.spawnKira(x + (this.rng() - 0.5) * 24, y - 10, {
+      r: 10.5,
+      life: 0.56,
+      fillColor: this.palette.fill,
+      strokeColor: this.palette.magicSky,
+      accent: true,
+      layer: 'front',
+    });
+  }
+
+  /**
+   * Elastic magical leap arrival recoil: rubbery squash settle + soft cloud halo + twin star glints
+   */
+  triggerFloatLeapRecoil(x: number, y: number): void {
+    this.scaleXSpring.impulse(-1.45);
+    this.scaleYSpring.impulse(1.65);
+
+    this.spawnPuff(x, y + 10, {
+      vx: (this.rng() - 0.5) * 18,
+      vy: 6,
+      r: 8.5,
+      n: 5,
+      spread: 1.05,
+      life: 0.68,
+      lw: 1.2,
+      deep: 1.35,
+      shadeOverride: '#D8E0F8',
+      layer: 'back',
+    });
+    this.spawnMagicRing(x, y + 12, {
+      vx: 0,
+      vy: 5,
+      rx0: 10,
+      rx1: 34,
+      ryRatio: 0.32,
+      rot: 0,
+      lw: 1.65,
+      life: 0.48,
+      colorKey: 'magicSky',
+      layer: 'back',
+    });
+    this.spawnKira(x - 16, y - 12, {
+      r: 8.5,
+      life: 0.52,
+      fillColor: this.palette.fill,
+      strokeColor: this.palette.magicGold,
+      accent: true,
+      layer: 'front',
+    });
+    this.spawnKira(x + 18, y - 4, {
+      r: 7.5,
+      life: 0.48,
+      fillColor: this.palette.fill,
+      strokeColor: this.palette.magic,
+      accent: true,
+      layer: 'front',
+    });
+  }
+
+  /** Playful yarn ball hop across to the other side: terracotta sparkle + paw bat ticks + bounce spring */
+  triggerYarnHop(fromX: number, toX: number, groundY: number): void {
+    const dir: 1 | -1 = toX >= fromX ? 1 : -1;
+    this.scaleXSpring.impulse(0.75);
+    this.scaleYSpring.impulse(-0.65);
+
+    this.spawnKira(fromX, groundY - 22, {
+      vx: dir * 18,
+      vy: -26,
+      r: 9.5,
+      accent: true,
+      life: 0.52,
+      strokeColor: this.palette.accent,
+    });
+    this.spawnTicks(fromX, groundY - 14, {
+      count: 4,
+      dist: 12,
+      len: 9,
+      life: 0.24,
+      arcStart: -Math.PI * 0.9,
+      arcSpan: Math.PI * 0.8,
+    });
+    this.spawnPuff(fromX, groundY - 6, {
+      vx: -dir * 16,
+      vy: -10,
+      r: 6.5,
+      n: 4,
+      life: 0.4,
+      lw: 1.2,
+      layer: 'back',
+    });
+  }
+
+  /**
+   * Stretchy C-curve turnaround pivot apex: elastic squash-whip spring + curved cel dust + comic turn ticks
+   */
+  triggerPivotCurve(x: number, groundY: number, dir: 1 | -1, isRun: boolean): void {
+    const k = isRun ? 1.25 : 0.82;
+    this.scaleXSpring.impulse(-1.5 * k);
+    this.scaleYSpring.impulse(1.3 * k);
+
+    this.spawnPuff(x + dir * 12, groundY - 7, {
+      vx: dir * (isRun ? 42 : 22),
+      vy: -(isRun ? 20 : 12),
+      r: isRun ? 10.5 : 7.5,
+      n: isRun ? 5 : 4,
+      life: isRun ? 0.56 : 0.44,
+      lw: 1.3,
+      layer: 'back',
+    });
+    this.spawnWob(x + dir * 14, groundY - 30, dir, isRun ? 16 : 12);
+    this.spawnLines(x - dir * 8, groundY - 28, {
+      angle: dir > 0 ? 0 : Math.PI,
+      count: isRun ? 4 : 2,
+      len: isRun ? 32 : 22,
+      speed: isRun ? 48 : 30,
+      life: 0.24,
+      layer: 'back',
+    });
+    if (isRun) {
+      this.spawnTicks(x + dir * 10, groundY - 12, {
+        count: 4,
+        dist: 14,
+        len: 10,
+        life: 0.24,
+        arcStart: dir > 0 ? -Math.PI * 0.45 : Math.PI * 0.55,
+        arcSpan: Math.PI * 0.6,
+      });
+    }
+  }
+
   /** Advances all active particles and springs by `dtSec` */
   step(dtSec: number): void {
     const safeDt = Math.max(0, Math.min(0.05, dtSec));

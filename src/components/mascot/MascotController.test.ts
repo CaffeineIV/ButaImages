@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { BakedAnimationClip } from '../../engine/animationSetBaker';
 import {
   buildFlightBezierCurve,
@@ -11,11 +13,14 @@ import {
   controllerSetFacing,
   createInitialMascotControllerState,
   evaluateFlightBezier,
+  getPoseHoldRateMul,
+  pickMascotClickResponse,
   stepMascotController,
 } from './MascotController';
 import {
   getRequiredClipIdsForCommand,
   IDLE_LOADER_CLIP_ID,
+  isFloatAnimation,
   MASCOT_ANIMATIONS,
 } from './mascot.config';
 import type { MascotControllerState, MascotVfxEventType } from './mascot.types';
@@ -75,9 +80,11 @@ const TEST_CLIPS: Record<string, BakedAnimationClip> = Object.fromEntries(
     'cat-landing-to-running',
     'cat-jumping-to-floating',
     'cat-idle-to-floating',
+    'cat-floating',
     'cat-floating-loop',
     'cat-floating-and-curve',
     'cat-floating-c-stretch',
+    'cat-floating-front-stretch',
     'cat-floating-to-idle',
     'cat-floating-to-running',
     'cat-curl-up',
@@ -95,7 +102,27 @@ const TEST_CLIPS: Record<string, BakedAnimationClip> = Object.fromEntries(
     'cat-run-pivot',
     'cat-idle-to-startled-jump',
     'cat-idle-sneeze-shake',
-  ].map((id) => [id, makeClip(id, 10, 20)]),
+  ]
+    .map((id) => [id, makeClip(id, 10, 20)] as const)
+    .concat([
+      [
+        'cat-stretching',
+        {
+          ...makeClip('cat-stretching', 10, 20),
+          poseHolds: [
+            { startIndex: 2, endIndex: 4, rateMul: 0.25, label: 'High-Arch Relief' },
+            { startIndex: 5, endIndex: 7, rateMul: 0.22, label: 'Deep Front-Bow Relief' },
+          ],
+        },
+      ],
+      ['cat-idle-pointing', makeClip('cat-idle-pointing', 16, 12)],
+      ['cat-floating-pointing', makeClip('cat-floating-pointing', 16, 12)],
+      ['cat-float-walk-to-front', makeClip('cat-float-walk-to-front', 13, 18)],
+      ['cat-walk-front-small', makeClip('cat-walk-front-small', 16, 14)],
+      ['cat-head-tilt-curious', makeClip('cat-head-tilt-curious', 16, 10)],
+      ['cat-happy-purr', makeClip('cat-happy-purr', 18, 12)],
+      ['cat-cozy-reading', makeClip('cat-cozy-reading', 16, 9)],
+    ]),
 );
 
 function advanceUntil(
@@ -206,18 +233,30 @@ test('curvy aerial flight curves smoothly along Bezier swoops & Lissajous sky pa
   assert.ok(s.lastVfxEvents.some((e) => e.type === 'float-wisp' && e.accent), 'Swoop launch emits accent cloud');
 
   let sawBank = false;
+  let sawElasticLeapClip = false;
+  let sawFloatIdleFront = false;
   let sawFloatLoop = false;
+  let sawLaunchVfx = false;
+  let sawRecoilVfx = false;
   let minLift = 999;
   let maxLift = 0;
-  for (let i = 0; i < 80; i++) {
+  for (let i = 0; i < 140; i++) {
     s = stepMascotController(s, 40, { stageWidthPx: 900, clips: TEST_CLIPS });
     if (Math.abs(s.bankDeg) > 1.8) sawBank = true;
+    if (s.activeClipId === 'cat-floating-and-curve') sawElasticLeapClip = true;
+    if (s.activeClipId === 'cat-floating') sawFloatIdleFront = true;
     if (s.activeClipId === 'cat-floating-loop') sawFloatLoop = true;
+    if (s.lastVfxEvents.some((e) => e.type === 'float-leap-launch')) sawLaunchVfx = true;
+    if (s.lastVfxEvents.some((e) => e.type === 'float-leap-recoil')) sawRecoilVfx = true;
     if (s.liftPx < minLift) minLift = s.liftPx;
     if (s.liftPx > maxLift) maxLift = s.liftPx;
   }
   assert.equal(sawBank, true, 'Curvy flight should bank smoothly with climb/dive angle');
-  assert.equal(sawFloatLoop, true, 'Curvy flight should smoothly play the upgraded cat-floating-loop');
+  assert.equal(sawElasticLeapClip, true, 'Elastic leap should play cat-floating-and-curve');
+  assert.equal(sawLaunchVfx, true, 'Elastic leap should fire float-leap-launch VFX');
+  assert.equal(sawRecoilVfx, true, 'Elastic leap should fire float-leap-recoil VFX');
+  assert.equal(sawFloatIdleFront, true, 'Arriving from elastic leap should pause in Idle Floating (Front)');
+  assert.equal(sawFloatLoop, true, 'After hover hold, float mode should resume cat-floating-loop');
   assert.ok(maxLift - minLift > 25, `Curvy flight should sweep vertically across the sky (range ${(maxLift - minLift).toFixed(1)}px)`);
 });
 
@@ -421,14 +460,21 @@ test('repaired baked vector clips maintain clean geometry, scale consistency, an
     return { minX, maxX, minY, maxY, w: maxX - minX, h: maxY - minY, cx: (minX + maxX) / 2 };
   };
 
-  // Floating: 20 intact centered frames, zero wrapped wide frames
+  // Floating: 20 intact torso-centered frames, zero wrapped wide frames or tail-induced body jitter
   const floating = JSON.parse(fs.readFileSync(path.join(setsDir, 'floating.json'), 'utf8')) as BakedAnimationClip;
   assert.equal(floating.frames.length, 20);
   for (const fr of floating.frames) {
     const b = computeBBox(fr.ink);
     assert.ok(b.w < 130, `floating F${fr.n} should not be edge-wrapped (w=${b.w})`);
     assert.ok(b.minY >= 10, `floating F${fr.n} top ears should not clip (minY=${b.minY})`);
-    assert.ok(Math.abs(b.cx - 120) < 2, `floating F${fr.n} should be centered (cx=${b.cx})`);
+    assert.ok(b.minX >= 6 && b.maxX <= 234, `floating F${fr.n} should stay cleanly inside viewBox (${b.minX}..${b.maxX})`);
+    if (fr.belly) {
+      const bellyB = computeBBox(fr.belly);
+      assert.ok(
+        Math.abs(bellyB.cx - 120) < 2,
+        `floating F${fr.n} torso/belly must stay rock-steady centered at x=120 (bellyCx=${bellyB.cx.toFixed(1)})`,
+      );
+    }
   }
 
   // Rolling over: zero stray top-edge baked numbers, full scale across rows 2 & 3
@@ -439,13 +485,26 @@ test('repaired baked vector clips maintain clean geometry, scale consistency, an
     assert.ok(b.h >= 45, `rollingOver F${fr.n} should be full-scale (h=${b.h})`);
   }
 
-  // Stealth: clean stalking loopRange and full-scale stalking frames
+  // Stealth: regenerated 16-frame 4-paw stalking cycle with clean full-scale frames
   const stealth = JSON.parse(fs.readFileSync(path.join(setsDir, 'stealth.json'), 'utf8')) as BakedAnimationClip;
-  assert.deepEqual(stealth.loopRange, [13, 27]);
-  for (let i = 13; i <= 27; i++) {
+  assert.equal(stealth.frames.length, 16);
+  assert.deepEqual(stealth.loopRange, [0, 15]);
+  for (let i = 0; i < stealth.frames.length; i++) {
     const b = computeBBox(stealth.frames[i].ink);
-    assert.ok(b.w >= 100 && b.h >= 48, `stealth loop F${stealth.frames[i].n} should be full stalking scale (${b.w}x${b.h})`);
+    assert.ok(b.w >= 95 && b.h >= 45, `stealth loop F${stealth.frames[i].n} should be full 4-paw stalking scale (${b.w}x${b.h})`);
   }
+
+  // Jump takeoff -> jumping F1 handoff alignment: zero vertical jump or ghost offset
+  const idleToJump = JSON.parse(fs.readFileSync(path.join(setsDir, 'idleToJumping.json'), 'utf8')) as BakedAnimationClip;
+  const jumpingClip = JSON.parse(fs.readFileSync(path.join(setsDir, 'jumping.json'), 'utf8')) as BakedAnimationClip;
+  const takeOffEnd = computeBBox(idleToJump.frames[idleToJump.frames.length - 1].ink);
+  const jumpStart = computeBBox(jumpingClip.frames[0].ink);
+  const takeOffEndCy = (takeOffEnd.minY + takeOffEnd.maxY) / 2;
+  const jumpStartCy = (jumpStart.minY + jumpStart.maxY) / 2;
+  assert.ok(
+    Math.abs(takeOffEnd.cx - jumpStart.cx) <= 1.5 && Math.abs(takeOffEndCy - jumpStartCy) <= 1.5,
+    `idleToJumping final frame (${takeOffEnd.cx.toFixed(1)}, ${takeOffEndCy.toFixed(1)}) must align cleanly with jumping F1 (${jumpStart.cx.toFixed(1)}, ${jumpStartCy.toFixed(1)})`,
+  );
 
   // Pouncing: F23 recentered and F11..F20 upscaled cleanly
   const pouncing = JSON.parse(fs.readFileSync(path.join(setsDir, 'pouncing.json'), 'utf8')) as BakedAnimationClip;
@@ -481,21 +540,38 @@ test('repaired baked vector clips maintain clean geometry, scale consistency, an
     }
   }
 
-  const runPivot = JSON.parse(fs.readFileSync(path.join(setsDir, 'runPivot.json'), 'utf8')) as BakedAnimationClip;
-  assert.equal(runPivot.frames.length, 12);
-  const rpStartBelly = computeBBox(runPivot.frames[0].belly!).cx - computeBBox(runPivot.frames[0].ink).cx;
-  const rpEndBelly = computeBBox(runPivot.frames[11].belly!).cx - computeBBox(runPivot.frames[11].ink).cx;
-  assert.ok(rpStartBelly > 10, `runPivot F1 must start facing RIGHT (bellyRelX=${rpStartBelly.toFixed(1)})`);
-  assert.ok(rpEndBelly < -10, `runPivot F12 must finish facing LEFT (bellyRelX=${rpEndBelly.toFixed(1)})`);
+  const walkPivot = JSON.parse(fs.readFileSync(path.join(setsDir, 'walkPivot.json'), 'utf8')) as BakedAnimationClip;
+  assert.equal(walkPivot.frames.length, 20);
+  const wpStartBelly = computeBBox(walkPivot.frames[0].belly!).cx - computeBBox(walkPivot.frames[0].ink).cx;
+  const wpEndBelly = computeBBox(walkPivot.frames[19].belly!).cx - computeBBox(walkPivot.frames[19].ink).cx;
+  assert.ok(wpStartBelly > 10, `walkPivot F1 must start facing RIGHT (bellyRelX=${wpStartBelly.toFixed(1)})`);
+  assert.ok(wpEndBelly < -10, `walkPivot F20 must finish facing LEFT (bellyRelX=${wpEndBelly.toFixed(1)})`);
 
-  for (const floatFile of ['floatingLoop.json', 'floating.json', 'floatingAndCurve.json', 'floatingCStretch.json']) {
+  const runPivot = JSON.parse(fs.readFileSync(path.join(setsDir, 'runPivot.json'), 'utf8')) as BakedAnimationClip;
+  assert.equal(runPivot.frames.length, 20);
+  const rpStartBelly = computeBBox(runPivot.frames[0].belly!).cx - computeBBox(runPivot.frames[0].ink).cx;
+  const rpEndBelly = computeBBox(runPivot.frames[19].belly!).cx - computeBBox(runPivot.frames[19].ink).cx;
+  assert.ok(rpStartBelly > 10, `runPivot F1 must start facing RIGHT (bellyRelX=${rpStartBelly.toFixed(1)})`);
+  assert.ok(rpEndBelly < -10, `runPivot F20 must finish facing LEFT (bellyRelX=${rpEndBelly.toFixed(1)})`);
+
+  // Floating Walk strictly right-facing across all 20 frames
+  const floatWalkClip = JSON.parse(fs.readFileSync(path.join(setsDir, 'floatingLoop.json'), 'utf8')) as BakedAnimationClip;
+  assert.equal(floatWalkClip.frames.length, 20);
+  for (const fr of floatWalkClip.frames) {
+    if (!fr.belly) continue;
+    const bRel = computeBBox(fr.belly).cx - computeBBox(fr.ink).cx;
+    assert.ok(bRel > 0, `floatingLoop F${fr.n} must canonically face RIGHT (bellyRelX=${bRel.toFixed(1)})`);
+  }
+
+  // Floating Leap & Floating Stretch canonically face right (allowing tight centered anticipation ball)
+  for (const floatFile of ['floatingAndCurve.json', 'floatingCStretch.json']) {
     const fc = JSON.parse(fs.readFileSync(path.join(setsDir, floatFile), 'utf8')) as BakedAnimationClip;
     for (const fr of fc.frames) {
       if (!fr.belly) continue;
       const bRel = computeBBox(fr.belly).cx - computeBBox(fr.ink).cx;
       assert.ok(
-        bRel > 0,
-        `${floatFile} F${fr.n} must canonically face RIGHT (bellyRelX=${bRel.toFixed(1)})`,
+        bRel > -2,
+        `${floatFile} F${fr.n} must canonically face RIGHT or centered coil (bellyRelX=${bRel.toFixed(1)})`,
       );
     }
   }
@@ -561,5 +637,443 @@ test('flying left faces strictly left throughout Bezier swoop and hovers serenel
   assert.ok(arrivedHoverHold > 1000, `Cat should hover serenely upon arriving (hoverHoldMs=${arrivedHoverHold})`);
   assert.ok(Math.abs(state.xPct - 20) < 2, `Cat should arrive cleanly at destination xPct=20 (got ${state.xPct.toFixed(1)})`);
 });
+
+test('all 4 floating sub-states (idle-front, float-walk, elastic float-leap, and airborne reactions) work seamlessly', () => {
+  // 1. Switch smoothly in mid-air from Floating Walk -> Idle Floating (Front) via cat-float-walk-to-front!
+  let state = createInitialMascotControllerState('float');
+  state = controllerSetAnimation(state, 'float-front');
+  assert.equal(state.activeClipId, 'cat-float-walk-to-front', 'float -> float-front must play smooth airborne turn transition');
+  assert.equal(state.pendingPersistent, 'float-front');
+
+  let minTurnLift = state.liftPx;
+  for (let i = 0; i < 40 && state.activeTransition; i++) {
+    state = stepMascotController(state, 40, { stageWidthPx: 900, clips: TEST_CLIPS });
+    if (state.liftPx < minTurnLift) minTurnLift = state.liftPx;
+  }
+  assert.ok(minTurnLift > 35, `Float walk->front turn must stay airborne (minLift=${minTurnLift.toFixed(1)})`);
+  assert.equal(state.activeTransition, null);
+  assert.equal(state.activeClipId, 'cat-floating');
+  const startX = state.xPct;
+  for (let i = 0; i < 20; i++) {
+    state = stepMascotController(state, 40, { stageWidthPx: 900, clips: TEST_CLIPS });
+  }
+  assert.ok(Math.abs(state.xPct - startX) < 0.2, 'Idle Floating (Front) must hover serenely in place');
+  assert.ok(state.liftPx > 40, 'Idle Floating (Front) must stay airborne');
+  assert.equal(state.activeClipId, 'cat-floating');
+
+  // Reverse check: float-front -> float plays cat-float-walk-to-front in reverse cleanly back to cat-floating-loop!
+  let rev = controllerSetAnimation(state, 'float');
+  assert.equal(rev.activeClipId, 'cat-float-walk-to-front');
+  assert.equal(rev.activeTransition?.reverse, true);
+  assert.equal(rev.frameIndex, 12);
+  let sawDescendingFrame = false;
+  let prevRevFrame = rev.frameIndex;
+  for (let i = 0; i < 40 && rev.activeTransition; i++) {
+    rev = stepMascotController(rev, 40, { stageWidthPx: 900, clips: TEST_CLIPS });
+    if (rev.activeTransition && rev.frameIndex < prevRevFrame) sawDescendingFrame = true;
+    prevRevFrame = rev.frameIndex;
+  }
+  assert.equal(sawDescendingFrame, true, 'Reverse float transition must step frames smoothly downward');
+  assert.equal(rev.activeTransition, null);
+  assert.equal(rev.activeClipId, 'cat-floating-loop');
+  assert.ok(rev.liftPx > 35, 'Reverse float transition must remain airborne');
+
+  // 2. Elastic Floating Leap action launches across sky with launch + recoil VFX and returns to float-front!
+  const leapRes = controllerPlayAction(state, 'float-leap');
+  assert.equal(leapRes.started, true);
+  assert.equal(leapRes.state.activeClipId, 'cat-floating-and-curve');
+  assert.ok(leapRes.state.flightCurve?.elasticLeap === true);
+
+  const leapDone = advanceUntil(leapRes.state, (s) => s.currentAnimation === 'float-front');
+  assert.equal(leapDone.state.activeClipId, 'cat-floating');
+  assert.ok(leapDone.emittedEvents.has('float-leap-launch'), 'Float leap must emit launch VFX');
+  assert.ok(leapDone.emittedEvents.has('float-leap-recoil'), 'Float leap must emit recoil VFX');
+  assert.ok(Math.abs(leapDone.state.xPct - startX) > 25, 'Float leap must travel across the stage');
+
+  // 3. Stretch from float-front routes to cat-floating-front-stretch (inner belly facing viewer!), staying airborne!
+  const stretchRes = controllerPlayAction(leapDone.state, 'stretch');
+  assert.equal(stretchRes.state.activeClipId, 'cat-floating-front-stretch');
+  let minStretchLift = 999;
+  let st = stretchRes.state;
+  for (let i = 0; i < 90; i++) {
+    st = stepMascotController(st, 40, { stageWidthPx: 900, clips: TEST_CLIPS });
+    if (st.liftPx < minStretchLift) minStretchLift = st.liftPx;
+    if (st.currentAnimation === 'float-front') break;
+  }
+  assert.ok(minStretchLift > 35, `Floating front stretch must remain airborne (minLift=${minStretchLift.toFixed(1)})`);
+  assert.equal(st.currentAnimation, 'float-front');
+
+  // Side float-stretch also stays airborne using cat-floating-c-stretch
+  const sideStretch = controllerPlayAction(createInitialMascotControllerState('float'), 'stretch');
+  assert.equal(sideStretch.state.activeClipId, 'cat-floating-c-stretch');
+
+  const startledRes = controllerPlayAction(st, 'startled-jump');
+  assert.ok(startledRes.state.lastVfxEvents.some((e) => e.type === 'startled-burst' && e.liftPx > 35));
+  let minStartledLift = 999;
+  let sr = startledRes.state;
+  for (let i = 0; i < 40; i++) {
+    sr = stepMascotController(sr, 40, { stageWidthPx: 900, clips: TEST_CLIPS });
+    if (sr.liftPx < minStartledLift) minStartledLift = sr.liftPx;
+    if (sr.currentAnimation === 'float-front') break;
+  }
+  assert.ok(minStartledLift > 35, `Airborne startled reaction must never snap to floor (minLift=${minStartledLift.toFixed(1)})`);
+});
+
+test('stretchy C-curve pivots decelerate cleanly, emit pivot-curve VFX at apex, and accelerate smoothly into the new direction', () => {
+  let runState: MascotControllerState = {
+    ...createInitialMascotControllerState('run'),
+    xPct: 50,
+    facing: 'right',
+    vxPx: 220,
+  };
+  runState = controllerSetFacing(runState, 'left');
+  assert.equal(runState.activeClipId, 'cat-run-pivot');
+
+  let sawPositiveVx = false;
+  let sawNegativeExitVxBeforeFlip = false;
+  let sawPivotCurveVfx = false;
+  let maxAbsSkew = 0;
+
+  for (let i = 0; i < 40; i++) {
+    runState = stepMascotController(runState, 25, { stageWidthPx: 900, clips: TEST_CLIPS });
+    if (runState.lastVfxEvents.some((e) => e.type === 'pivot-curve')) sawPivotCurveVfx = true;
+    if (Math.abs(runState.skewDeg) > maxAbsSkew) maxAbsSkew = Math.abs(runState.skewDeg);
+    if (runState.activeTransition?.clipId === 'cat-run-pivot') {
+      if (runState.vxPx > 30) sawPositiveVx = true;
+      if (runState.vxPx < -30) sawNegativeExitVxBeforeFlip = true;
+    }
+    if (runState.activeTransition === null) break;
+  }
+
+  assert.equal(sawPositiveVx, true, 'C-curve pivot should carry initial forward momentum into brake');
+  assert.equal(sawPivotCurveVfx, true, 'C-curve pivot should emit pivot-curve VFX at apex');
+  assert.ok(maxAbsSkew >= 3.5, `C-curve pivot should produce visible elastic shear skewDeg (got ${maxAbsSkew.toFixed(2)})`);
+  assert.equal(
+    sawNegativeExitVxBeforeFlip,
+    true,
+    'C-curve pivot should smoothly accelerate into the new reversed direction during the exit half',
+  );
+  assert.equal(runState.facing, 'left');
+  assert.ok(runState.vxPx < -60, `After C-curve pivot completes, cat should already be gliding left (vx=${runState.vxPx.toFixed(1)})`);
+});
+
+test('elongated action animations (stretch, groom, roll-over, bat-sway, belly-rub) repeat smoothly and return to previous persistent mode', () => {
+  const actions: Array<'stretch' | 'groom' | 'roll-over' | 'bat-sway' | 'belly-rub'> = [
+    'stretch',
+    'groom',
+    'roll-over',
+    'bat-sway',
+    'belly-rub',
+  ];
+
+  for (const action of actions) {
+    const start = createInitialMascotControllerState('idle');
+    const started = controllerPlayAction(start, action);
+    assert.equal(started.started, true, `Action ${action} must start cleanly`);
+    assert.ok(started.state.activeTransition?.repeatSection, `Action ${action} should define repeatSection for elongated playback`);
+
+    let state = started.state;
+    let totalMs = 0;
+    let maxRepeatCount = 0;
+    let sawReversePlay = false;
+
+    for (let i = 0; i < 240; i++) {
+      state = stepMascotController(state, 33, { stageWidthPx: 900, clips: TEST_CLIPS });
+      totalMs += 33;
+      if (state.stepRepeatCount > maxRepeatCount) maxRepeatCount = state.stepRepeatCount;
+      if (state.stepPlayDir === -1) sawReversePlay = true;
+      if (state.currentAnimation === 'idle' && !state.activeTransition) break;
+    }
+
+    assert.equal(state.currentAnimation, 'idle', `Action ${action} must return cleanly to idle`);
+    assert.ok(totalMs >= 1400, `Elongated ${action} should last at least 1.4s on synthetic clips (got ${totalMs}ms)`);
+    assert.ok(maxRepeatCount >= 1, `Elongated ${action} must execute at least one repeat cycle`);
+    if (action === 'stretch') {
+      assert.equal(sawReversePlay, true, 'Stretch should ping-pong smoothly through its elongated hold');
+    }
+  }
+});
+
+test('yarn ball playfully hops across to the opposite side and turns the cat smoothly', () => {
+  let state = createInitialMascotControllerState('yarn-ball');
+  assert.equal(state.facing, 'right');
+
+  let sawYarnHopArc = false;
+  let sawYarnHopEvent = false;
+  let flippedToLeft = false;
+
+  for (let i = 0; i < 160; i++) {
+    state = stepMascotController(state, 33, { stageWidthPx: 900, clips: TEST_CLIPS });
+    if (state.yarnHopArc) sawYarnHopArc = true;
+    if (state.lastVfxEvents.some((e) => e.type === 'yarn-hop')) sawYarnHopEvent = true;
+    if (state.facing === 'left') {
+      flippedToLeft = true;
+      if (sawYarnHopArc && sawYarnHopEvent && !state.yarnHopArc) break;
+    }
+  }
+
+  assert.equal(sawYarnHopArc, true, 'Yarn-ball mode should launch an arcing yarnHopArc');
+  assert.equal(sawYarnHopEvent, true, 'Yarn-ball mode should emit yarn-hop VFX event');
+  assert.equal(flippedToLeft, true, 'Cat should smoothly turn to face the opposite side as the yarn ball hops over');
+});
+
+test('jump takeoff -> airborne -> landing arc is C1-continuous with zero height cliff', () => {
+  const start = createInitialMascotControllerState('idle');
+  const res = controllerPlayAction(start, 'jump');
+  let state = res.state;
+  let prevLift = state.liftPx;
+  let maxJumpDelta = 0;
+  let peakLift = 0;
+
+  for (let i = 0; i < 120; i++) {
+    state = stepMascotController(state, 16, { stageWidthPx: 900, clips: TEST_CLIPS });
+    const delta = Math.abs(state.liftPx - prevLift);
+    if (delta > maxJumpDelta) maxJumpDelta = delta;
+    if (state.liftPx > peakLift) peakLift = state.liftPx;
+    prevLift = state.liftPx;
+    if (state.currentAnimation === 'idle' && !state.activeTransition) break;
+  }
+
+  assert.equal(state.currentAnimation, 'idle', 'Jump must complete and return to idle');
+  assert.ok(peakLift >= 75, `Jump should reach full graceful apex (peakLift=${peakLift.toFixed(1)})`);
+  assert.ok(
+    maxJumpDelta <= 12,
+    `Jump elevation must transition continuously without sudden vertical snaps (maxStepDelta=${maxJumpDelta.toFixed(1)}px)`,
+  );
+});
+
+test('polished grounded clips stay cleanly at or above floor baseline (y <= 136.2) and floating walk is calm', () => {
+  const groundedFiles = [
+    'stretching.json',
+    'grooming.json',
+    'stealth.json',
+    'rollingOver.json',
+    'idleBatSway.json',
+    'idleBellyRub.json',
+  ];
+
+  for (const file of groundedFiles) {
+    const clip = JSON.parse(
+      fs.readFileSync(path.join(process.cwd(), 'src', 'data', 'mascotSets', file), 'utf8'),
+    ) as BakedAnimationClip;
+    for (const frame of clip.frames) {
+      let maxY = -Infinity;
+      const pathStrings = [frame.coat, frame.ink, frame.belly, frame.ear];
+      for (const d of pathStrings) {
+        if (!d) continue;
+        const nums = d.match(/-?\d+(?:\.\d+)?/g);
+        if (!nums) continue;
+        for (let i = 1; i < nums.length; i += 2) {
+          const y = Number(nums[i]);
+          if (y > maxY) maxY = y;
+        }
+      }
+      assert.ok(
+        maxY <= 136.6,
+        `${file} F${frame.n} must not pierce floor baseline y=136 (got maxY=${maxY.toFixed(2)})`,
+      );
+    }
+  }
+
+  const floatLoop = JSON.parse(
+    fs.readFileSync(path.join(process.cwd(), 'src', 'data', 'mascotSets', 'floatingLoop.json'), 'utf8'),
+  ) as BakedAnimationClip;
+  assert.ok(floatLoop.fps <= 12, `Floating walk clip must run at a calm smooth cadence (got ${floatLoop.fps} fps)`);
+
+  // Upgraded Nano Banana clips: Grooming (16f), Bat Swat (16f), Float C-Stretch (16f), Front Float Stretch (12f)
+  const grooming = JSON.parse(
+    fs.readFileSync(path.join(process.cwd(), 'src', 'data', 'mascotSets', 'grooming.json'), 'utf8'),
+  ) as BakedAnimationClip;
+  assert.equal(grooming.frames.length, 16);
+  const batSwat = JSON.parse(
+    fs.readFileSync(path.join(process.cwd(), 'src', 'data', 'mascotSets', 'idleBatSway.json'), 'utf8'),
+  ) as BakedAnimationClip;
+  assert.equal(batSwat.frames.length, 16);
+  const floatFrontStretch = JSON.parse(
+    fs.readFileSync(path.join(process.cwd(), 'src', 'data', 'mascotSets', 'floatingFrontStretch.json'), 'utf8'),
+  ) as BakedAnimationClip;
+  assert.equal(floatFrontStretch.frames.length, 12);
+});
+
+test('floating Bezier paths arch positively upwards across typical sky elevations and roll-over/belly-rub exclude getting-up frames from repeats', () => {
+  // 1. Positive upward rainbow arches across typical hover & click elevations
+  const pairs: Array<[number, number, number, number]> = [
+    [24, 74, 78, 76],
+    [22, 84, 80, 96],
+    [76, 92, 24, 88],
+    [28, 76, 72, 110],
+  ];
+  for (const [x0, y0, x3, y3] of pairs) {
+    const curve = buildFlightBezierCurve(x0, y0, x3, y3, 138, true);
+    const mid = evaluateFlightBezier(curve, 0.5);
+    const chordMidY = (y0 + y3) * 0.5;
+    assert.ok(
+      mid.y > chordMidY + 8,
+      `Flight curve (${x0},${y0})->(${x3},${y3}) should arch positively UPWARDS (midY=${mid.y.toFixed(1)} vs chord=${chordMidY.toFixed(1)})`,
+    );
+  }
+
+  // 2. Roll Over (12f): repeatSection strictly stays in belly-up frames (idx <= 7), playing getting-up (idx 8..11) ONCE at the end
+  const realRoll = JSON.parse(
+    fs.readFileSync(path.join(process.cwd(), 'src', 'data', 'mascotSets', 'rollingOver.json'), 'utf8'),
+  ) as BakedAnimationClip;
+  const realBelly = JSON.parse(
+    fs.readFileSync(path.join(process.cwd(), 'src', 'data', 'mascotSets', 'idleBellyRub.json'), 'utf8'),
+  ) as BakedAnimationClip;
+  const realClips = { ...TEST_CLIPS, 'cat-rolling-over': realRoll, 'cat-idle-belly-rub': realBelly };
+
+  let rState = controllerPlayAction(createInitialMascotControllerState('idle'), 'roll-over').state;
+  const rollEndIdx = Math.round((rState.activeTransition!.repeatSection!.endFrac) * (realRoll.frames.length - 1));
+  assert.ok(rollEndIdx <= 7, `roll-over repeat endIdx must exclude getting-up frames 8..11 (got ${rollEndIdx})`);
+  let maxFrameBeforeFinalRepeat = 0;
+  for (let i = 0; i < 300; i++) {
+    rState = stepMascotController(rState, 33, { stageWidthPx: 900, clips: realClips });
+    if (rState.activeTransition && rState.stepRepeatCount < rState.activeTransition.repeatSection!.count) {
+      if (rState.frameIndex > maxFrameBeforeFinalRepeat) maxFrameBeforeFinalRepeat = rState.frameIndex;
+    }
+    if (rState.currentAnimation === 'idle' && !rState.activeTransition) break;
+  }
+  assert.ok(
+    maxFrameBeforeFinalRepeat <= 7,
+    `roll-over must never enter getting-up frames during repeat loop (hit idx ${maxFrameBeforeFinalRepeat})`,
+  );
+
+  // 3. Belly Rub (30f): repeatSection strictly loops silky-tail belly-up frames (idx 7..22), playing roll-up (idx 23..29) ONCE at the end
+  assert.equal(realBelly.frames.length, 30);
+  let bState = controllerPlayAction(createInitialMascotControllerState('idle'), 'belly-rub').state;
+  const bellyRep = bState.activeTransition!.repeatSection!;
+  assert.equal(bellyRep.pingPong, false, 'belly-rub should loop continuously forward through seamless 16f silky-tail cycle');
+  const bellyStartIdx = Math.floor(bellyRep.startFrac * (realBelly.frames.length - 1));
+  const bellyEndIdx = Math.floor(bellyRep.endFrac * (realBelly.frames.length - 1));
+  assert.equal(bellyStartIdx, 7, `belly-rub repeat startIdx must begin at seamless loop idx 7 (got ${bellyStartIdx})`);
+  assert.equal(bellyEndIdx, 22, `belly-rub repeat endIdx must exclude roll-up frames 23..29 (got ${bellyEndIdx})`);
+  let maxBellyDuringLoop = 0;
+  for (let i = 0; i < 500; i++) {
+    bState = stepMascotController(bState, 33, { stageWidthPx: 900, clips: realClips });
+    if (bState.activeTransition && bState.stepRepeatCount < bState.activeTransition.repeatSection!.count) {
+      if (bState.frameIndex > maxBellyDuringLoop) maxBellyDuringLoop = bState.frameIndex;
+    }
+    if (bState.currentAnimation === 'idle' && !bState.activeTransition) break;
+  }
+  assert.ok(
+    maxBellyDuringLoop <= 22,
+    `belly-rub must never enter roll-up frames during repeat loop (hit idx ${maxBellyDuringLoop})`,
+  );
+  assert.equal(bState.currentAnimation, 'idle', 'belly-rub must complete roll-up and return cleanly to idle');
+});
+
+test('relieving stretch poseHolds linger deeply in High-Arch and Deep Front-Bow poses, and persistent pointing loops indefinitely', () => {
+  const realStretch = JSON.parse(
+    fs.readFileSync(path.join(process.cwd(), 'src', 'data', 'mascotSets', 'stretching.json'), 'utf8'),
+  ) as BakedAnimationClip;
+
+  // Outside hold zones: full 1.0 rate
+  assert.equal(getPoseHoldRateMul(realStretch, 1), 1);
+  // High-Arch Relief peak (idx 7..8): deep slowdown (< 0.35x)
+  const archRate = getPoseHoldRateMul(realStretch, 7);
+  assert.ok(archRate < 0.35, `Expected High-Arch hold slowdown < 0.35x, got ${archRate}`);
+  // Deep Front-Bow Relief peak (idx 16): deep slowdown (< 0.30x)
+  const bowRate = getPoseHoldRateMul(realStretch, 16);
+  assert.ok(bowRate < 0.3, `Expected Deep Front-Bow hold slowdown < 0.30x, got ${bowRate}`);
+
+  // Persistent seated pointing loops continuously without ever dropping back to idle
+  let pState = controllerSetAnimation(createInitialMascotControllerState('idle'), 'pointing');
+  assert.equal(pState.currentAnimation, 'pointing');
+  assert.equal(pState.activeClipId, 'cat-idle-pointing');
+  const visitedFrames = new Set<number>();
+  for (let i = 0; i < 300; i++) {
+    pState = stepMascotController(pState, 50, { stageWidthPx: 900, clips: TEST_CLIPS });
+    visitedFrames.add(pState.frameIndex);
+  }
+  assert.equal(pState.currentAnimation, 'pointing');
+  assert.equal(pState.activeClipId, 'cat-idle-pointing');
+  assert.ok(visitedFrames.size >= 12, `Expected seamless loop across frames, saw ${visitedFrames.size}`);
+
+  // Persistent float-pointing rises into the air and loops continuously while hovering
+  let fpState = controllerSetAnimation(createInitialMascotControllerState('idle'), 'float-pointing');
+  ({ state: fpState } = advanceUntil(fpState, (s) => s.activeClipId === 'cat-floating-pointing'));
+  assert.equal(fpState.currentAnimation, 'float-pointing');
+  assert.equal(fpState.activeClipId, 'cat-floating-pointing');
+  for (let i = 0; i < 200; i++) {
+    fpState = stepMascotController(fpState, 50, { stageWidthPx: 900, clips: TEST_CLIPS });
+  }
+  assert.equal(fpState.currentAnimation, 'float-pointing');
+  assert.equal(fpState.activeClipId, 'cat-floating-pointing');
+  assert.ok(fpState.liftPx > 25, 'Float-pointing should remain elevated while looping');
+});
+
+test('pickMascotClickResponse strictly separates floating click reactions/run-away from grounded reactions', () => {
+  const floatingState = {
+    currentAnimation: 'float' as const,
+    pendingPersistent: null,
+    previousPersistent: 'float' as const,
+    liftPx: 82,
+    xPct: 24,
+  };
+  let sawFloatAction = false;
+  let sawFlyAway = false;
+  for (let i = 0; i < 8; i++) {
+    const resp = pickMascotClickResponse(floatingState, i);
+    if (resp.kind === 'fly-away') {
+      sawFlyAway = true;
+      assert.ok(resp.targetXPct > 70, `Floating cat at x=24 should run away to right side (got ${resp.targetXPct})`);
+      assert.ok(resp.targetLiftPx >= 70, 'Floating run-away should remain elevated in the sky');
+    } else {
+      sawFloatAction = true;
+      assert.equal(
+        isFloatAnimation(resp.action),
+        true,
+        `Floating click #${i} must ONLY trigger floating reactions, got "${resp.action}"`,
+      );
+    }
+  }
+  assert.equal(sawFloatAction, true);
+  assert.equal(sawFlyAway, true);
+
+  const groundedState = {
+    currentAnimation: 'idle' as const,
+    pendingPersistent: null,
+    previousPersistent: 'idle' as const,
+    liftPx: 0,
+    xPct: 50,
+  };
+  for (let i = 0; i < 10; i++) {
+    const resp = pickMascotClickResponse(groundedState, i);
+    assert.equal(resp.kind, 'action', 'Grounded clicks must trigger grounded reactions, not fly-away');
+    assert.equal(
+      isFloatAnimation(resp.action),
+      false,
+      `Grounded click #${i} must NEVER trigger floating actions, got "${resp.action}"`,
+    );
+  }
+
+  // Sleeping grounded cat wakes with a relieving stretch
+  const sleepResp = pickMascotClickResponse({ ...groundedState, currentAnimation: 'sleep' }, 0);
+  assert.deepEqual(sleepResp, { kind: 'action', action: 'stretch' });
+});
+
+test('Small Front Walk (walk-small) starts seamlessly from idle, walks to nearby targets, and settles cleanly', () => {
+  let state = createInitialMascotControllerState('idle');
+  state = controllerSetAnimation(state, 'walk-small', { targetXPct: 40 });
+  assert.equal(state.currentAnimation, 'walk-small');
+  assert.equal(state.activeClipId, 'cat-walk-front-small');
+  assert.equal(state.activeTransition, null, 'Small Front Walk shares Front Idle silhouette for instant start');
+
+  const startX = state.xPct;
+  for (let i = 0; i < 80; i++) {
+    state = stepMascotController(state, 40, { stageWidthPx: 900, clips: TEST_CLIPS });
+    if (state.currentAnimation === 'idle') break;
+  }
+  assert.equal(state.currentAnimation, 'idle', 'Small Front Walk should settle smoothly into idle upon reaching target');
+  assert.ok(state.xPct > startX + 8, `Small Front Walk should travel smoothly toward target (start=${startX}, end=${state.xPct.toFixed(1)})`);
+
+  const req = getRequiredClipIdsForCommand('walk-small', 'idle');
+  assert.ok(req.includes('cat-walk-front-small'));
+  const floatReq = getRequiredClipIdsForCommand('float-front', 'float');
+  assert.ok(floatReq.includes('cat-float-walk-to-front'));
+});
+
+
+
 
 

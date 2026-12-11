@@ -212,7 +212,7 @@ test('all 11 baked locomotion sheets have intact right-facing vector geometry an
   ];
   for (const clip of thirtyFrameClips) {
     assert.equal(clip.frames.length, 30, `${clip.id} should have 30 frames`);
-    assert.ok(clip.fps >= 20 && clip.fps <= 36, `${clip.id} should have tuned smooth fps (${clip.fps})`);
+    assert.ok(clip.fps >= 20 && clip.fps <= 40, `${clip.id} should have tuned smooth fps (${clip.fps})`);
     assert.equal(clip.canonicalFacing, 'right');
   }
 

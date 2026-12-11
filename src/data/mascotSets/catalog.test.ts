@@ -18,8 +18,8 @@ import {
 } from './catalog';
 import { ALL_LOCOMOTION_CLIPS } from './runningSet';
 
-test('hero manifest covers all 46 baked Eyeless Cat clips across 8 families with intact hero vectors', () => {
-  assert.equal(MASCOT_CLIP_SUMMARIES.length, 46);
+test('hero manifest covers all 56 baked Eyeless Cat clips across 8 families with intact hero vectors', () => {
+  assert.equal(MASCOT_CLIP_SUMMARIES.length, 56);
 
   const groupedTotal =
     IDLE_SET_SUMMARIES.length +
@@ -68,12 +68,50 @@ test('lazy clip loaders hydrate core locomotion sets and all new CaffeineIV/myC4
   assert.equal(hydrated.landing?.frames.length, 30);
 
   // Verify new baked families load cleanly with terracotta yarn ball prop preserved
-  const [yarn, nap, stealth, floatLoop, runPivot] = await Promise.all([
+  const [
+    yarn,
+    nap,
+    stealth,
+    floatIdle,
+    floatLoop,
+    floatWalkToFront,
+    floatLeap,
+    floatStretch,
+    floatFrontStretch,
+    floatFrontPlay,
+    floatTwirl,
+    idlePointing,
+    floatPointing,
+    walkFrontSmall,
+    walkPivot,
+    runPivot,
+    headTiltCurious,
+    happyPurr,
+    bellyRub,
+    cozyReading,
+    stretching,
+  ] = await Promise.all([
     loadMascotClip('cat-playing-yarn-ball'),
     loadMascotClip('cat-curled-nap'),
     loadMascotClip('cat-stealth'),
+    loadMascotClip('cat-floating'),
     loadMascotClip('cat-floating-loop'),
+    loadMascotClip('cat-float-walk-to-front'),
+    loadMascotClip('cat-floating-and-curve'),
+    loadMascotClip('cat-floating-c-stretch'),
+    loadMascotClip('cat-floating-front-stretch'),
+    loadMascotClip('cat-floating-front-play'),
+    loadMascotClip('cat-floating-twirl'),
+    loadMascotClip('cat-idle-pointing'),
+    loadMascotClip('cat-floating-pointing'),
+    loadMascotClip('cat-walk-front-small'),
+    loadMascotClip('cat-walk-pivot'),
     loadMascotClip('cat-run-pivot'),
+    loadMascotClip('cat-head-tilt-curious'),
+    loadMascotClip('cat-happy-purr'),
+    loadMascotClip('cat-idle-belly-rub'),
+    loadMascotClip('cat-cozy-reading'),
+    loadMascotClip('cat-stretching'),
   ]);
   assert.equal(yarn.frames.length, 30);
   assert.equal(yarn.palette.prop, '#C8704B');
@@ -83,7 +121,80 @@ test('lazy clip loaders hydrate core locomotion sets and all new CaffeineIV/myC4
     'Expected yarn ball terracotta prop on all 30 frames',
   );
   assert.equal(nap.frames.length, 30);
-  assert.equal(stealth.frames.length, 30);
-  assert.equal(floatLoop.frames.length, 16);
-  assert.equal(runPivot.frames.length, 12);
+  assert.equal(stealth.frames.length, 16);
+  assert.equal(floatIdle.frames.length, 20);
+  assert.equal(floatLoop.frames.length, 20);
+  assert.equal(floatWalkToFront.frames.length, 13);
+  assert.equal(floatLeap.frames.length, 18);
+  assert.equal(floatStretch.frames.length, 16);
+  assert.equal(floatFrontStretch.frames.length, 12);
+  assert.equal(floatFrontPlay.frames.length, 12);
+  assert.equal(floatTwirl.frames.length, 16);
+  assert.equal(idlePointing.frames.length, 16);
+  assert.equal(idlePointing.role, 'loop');
+  assert.equal(floatPointing.frames.length, 16);
+  assert.equal(floatPointing.role, 'loop');
+  assert.equal(walkFrontSmall.frames.length, 16);
+  assert.equal(walkFrontSmall.role, 'loop');
+  assert.equal(walkPivot.frames.length, 20);
+  assert.equal(runPivot.frames.length, 20);
+  assert.equal(headTiltCurious.frames.length, 16);
+  assert.equal(happyPurr.frames.length, 18);
+  assert.equal(bellyRub.frames.length, 30);
+  assert.equal(cozyReading.frames.length, 16);
+  assert.equal(cozyReading.palette.prop, '#C8704B');
+  assert.equal(
+    cozyReading.frames.filter((f) => Boolean(f.prop && f.prop.length > 10)).length,
+    16,
+    'Expected open terracotta book prop on all 16 cozy reading frames',
+  );
+  assert.ok(
+    Array.isArray(stretching.poseHolds) && stretching.poseHolds.length >= 2,
+    'Expected relieving poseHolds on cat-stretching for High-Arch and Deep Front-Bow poses',
+  );
+
+  // Verify grounded positional stability (zero vertical paw-to-floor drift AND rock-solid shadow lock) on Curious & Happy Purr
+  const measurePawFloorStability = (
+    frames: typeof headTiltCurious.frames,
+  ): { bottomYRange: number; shadowXRange: number; shadowYRange: number } => {
+    const bottomYs: number[] = [];
+    const shXs: number[] = [];
+    const shYs: number[] = [];
+    for (const f of frames) {
+      const nums = (f.ink.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
+      let maxY = -Infinity;
+      for (let i = 0; i + 1 < nums.length; i += 2) {
+        const x = nums[i];
+        const y = nums[i + 1];
+        if (x >= 104 && x <= 146 && y > maxY) {
+          maxY = y;
+        }
+      }
+      if (Number.isFinite(maxY)) bottomYs.push(maxY);
+      if (f.sh) {
+        shXs.push(f.sh[0]);
+        shYs.push(f.sh[1]);
+      }
+    }
+    const span = (arr: number[]) => (arr.length > 1 ? Math.max(...arr) - Math.min(...arr) : 0);
+    return {
+      bottomYRange: span(bottomYs),
+      shadowXRange: span(shXs),
+      shadowYRange: span(shYs),
+    };
+  };
+  const curiousStab = measurePawFloorStability(headTiltCurious.frames);
+  const purrStab = measurePawFloorStability(happyPurr.frames);
+  assert.ok(
+    curiousStab.bottomYRange <= 0.5 &&
+      curiousStab.shadowXRange <= 0.5 &&
+      curiousStab.shadowYRange <= 0.5,
+    `Expected rock-solid Curious floor & shadow lock (dY=${curiousStab.bottomYRange.toFixed(2)}px, dShX=${curiousStab.shadowXRange.toFixed(2)}px)`,
+  );
+  assert.ok(
+    purrStab.bottomYRange <= 0.5 &&
+      purrStab.shadowXRange <= 0.5 &&
+      purrStab.shadowYRange <= 0.5,
+    `Expected rock-solid Happy Purr floor & shadow lock (dY=${purrStab.bottomYRange.toFixed(2)}px, dShX=${purrStab.shadowXRange.toFixed(2)}px)`,
+  );
 });

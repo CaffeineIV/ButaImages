@@ -6,6 +6,9 @@ import {
 } from './data/references/catalog';
 import { MascotLabView } from './components/MascotLabView';
 
+const LectureGuideView = lazy(() =>
+  import('./components/LectureGuideView').then((m) => ({ default: m.LectureGuideView })),
+);
 const GalleryView = lazy(() =>
   import('./components/GalleryView').then((m) => ({ default: m.GalleryView })),
 );
@@ -33,7 +36,7 @@ const INITIAL_STUDIO_CONFIG: StudioConfig = {
 const STORAGE_KEY_AI_SCENES = 'medvector.riggedAiScenes.v2';
 const BUILTIN_JSON_IDS = new Set(REFERENCE_PACK_CATALOG.map((entry) => entry.id));
 
-type ActiveRoute = 'mascot' | 'gallery' | 'references' | 'studio';
+type ActiveRoute = 'mascot' | 'lecture' | 'gallery' | 'references' | 'studio';
 
 function loadSavedAiScenes(): MedicalScene[] {
   try {
@@ -272,6 +275,7 @@ export default function App() {
           >
             <button
               type="button"
+              data-testid="nav-tab-mascot"
               onClick={() => setRoute('mascot')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
                 route === 'mascot'
@@ -283,6 +287,19 @@ export default function App() {
             </button>
             <button
               type="button"
+              data-testid="nav-tab-lecture"
+              onClick={() => setRoute('lecture')}
+              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
+                route === 'lecture'
+                  ? 'border-blue-600 text-slate-900'
+                  : 'border-transparent text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Lecture Guide
+            </button>
+            <button
+              type="button"
+              data-testid="nav-tab-gallery"
               onClick={() => setRoute('gallery')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
                 route === 'gallery'
@@ -294,6 +311,7 @@ export default function App() {
             </button>
             <button
               type="button"
+              data-testid="nav-tab-references"
               onClick={() => setRoute('references')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
                 route === 'references'
@@ -305,31 +323,18 @@ export default function App() {
             </button>
             <button
               type="button"
+              data-testid="nav-tab-studio"
               onClick={() => {
                 setStudioRightTab('code');
                 setRoute('studio');
               }}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
-                route === 'studio' && studioRightTab === 'code'
+                route === 'studio'
                   ? 'border-blue-600 text-slate-900'
                   : 'border-transparent text-slate-600 hover:text-slate-900'
               }`}
             >
               Studio
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setStudioRightTab('ai');
-                setRoute('studio');
-              }}
-              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
-                route === 'studio' && studioRightTab === 'ai'
-                  ? 'border-blue-600 text-slate-900'
-                  : 'border-transparent text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              AI Generator
             </button>
           </nav>
 
@@ -362,6 +367,8 @@ export default function App() {
               onShowToast={showToast}
               onRegisterExport={handleRegisterMascotExport}
             />
+          ) : route === 'lecture' ? (
+            <LectureGuideView />
           ) : route === 'gallery' ? (
             <GalleryView
               scenes={allScenes}

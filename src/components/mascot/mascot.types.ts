@@ -12,13 +12,17 @@ export type MascotAnimationCategory = 'persistent' | 'temporary' | 'reaction';
 export type PersistentAnimationName =
   | 'idle'
   | 'idle-standing'
+  | 'pointing'
   | 'walk'
+  | 'walk-small'
   | 'run'
   | 'float'
   | 'float-front'
+  | 'float-pointing'
   | 'float-curve'
   | 'float-c-stretch'
   | 'yarn-ball'
+  | 'studying'
   | 'stealth'
   | 'sleep';
 
@@ -33,7 +37,17 @@ export type TemporaryActionName =
   | 'walk-pivot'
   | 'run-pivot'
   | 'bat-sway'
-  | 'belly-rub';
+  | 'belly-rub'
+  | 'curious'
+  | 'purr'
+  | 'study'
+  | 'float-leap'
+  | 'float-stretch'
+  | 'float-front-stretch'
+  | 'float-front-play'
+  | 'float-twirl'
+  | 'idle-point'
+  | 'float-point';
 
 export type ReactionAnimationName = 'sneeze-shake' | 'startled-jump';
 
@@ -51,7 +65,11 @@ export type MascotVfxEventType =
   | 'skid-stop'
   | 'wall-bounce'
   | 'float-wisp'
-  | 'yarn-glint';
+  | 'float-leap-launch'
+  | 'float-leap-recoil'
+  | 'pivot-curve'
+  | 'yarn-glint'
+  | 'yarn-hop';
 
 export interface MascotVfxEvent {
   type: MascotVfxEventType;
@@ -62,6 +80,36 @@ export interface MascotVfxEvent {
   vyPx?: number;
   intensity?: number;
   accent?: boolean;
+  /** Optional destination X coordinate (stage %) for arcing prop VFX like yarn-hop */
+  targetXPct?: number;
+}
+
+export interface YarnHopArc {
+  /** Launch horizontal coordinate in stage % */
+  fromXPct: number;
+  /** Landing horizontal coordinate in stage % (on the opposite side of the cat) */
+  toXPct: number;
+  /** Elapsed hop time (ms) */
+  elapsedMs: number;
+  /** Total hop flight duration (ms) */
+  durationMs: number;
+  /** Peak arc height above the floor (px) */
+  peakHeightPx: number;
+  /** Facing direction the cat turns to as the yarn crosses over */
+  nextFacing: 'left' | 'right';
+  /** True once the cat has turned to meet the yarn on the opposite side */
+  flippedCat?: boolean;
+}
+
+export interface RepeatSectionConfig {
+  /** Normalized start fraction [0..1] of the clip's expressive core */
+  startFrac: number;
+  /** Normalized end fraction [0..1] of the clip's expressive core */
+  endFrac: number;
+  /** Number of times to play the expressive core before continuing to the outro */
+  count: number;
+  /** If true, smoothly plays forward and backward (ping-pong) through the expressive core */
+  pingPong?: boolean;
 }
 
 export interface FlightBezierCurve {
@@ -79,6 +127,12 @@ export interface FlightBezierCurve {
   y3: number;
   elapsedMs: number;
   durationMs: number;
+  /** True when executing a fast elastic recoily magical cat leap across the stage */
+  elasticLeap?: boolean;
+  /** Track whether launch burst VFX already fired after anticipation coil */
+  launchFired?: boolean;
+  /** Track whether arrival recoil VFX already fired near destination */
+  recoilFired?: boolean;
 }
 
 export interface MascotAnimationDefinition {
@@ -114,6 +168,12 @@ export interface MascotTransitionStep {
   isJumpArc?: 'takeoff' | 'airborne' | 'landing';
   /** True when finishing this transition step naturally flips horizontal facing (walk/run turnaround pivot) */
   flipsOnComplete?: boolean;
+  /** Play this transition clip cleanly in reverse (e.g. Front Float Idle -> Side Float Walk) */
+  reverse?: boolean;
+  /** Optional initial frame index when entering this step (used for seamless reverse transitions) */
+  startFrameIndex?: number;
+  /** Optional multi-cycle repeat/ping-pong loop over the clip's expressive core for elongated actions */
+  repeatSection?: RepeatSectionConfig;
 }
 
 export interface MascotControllerState {
@@ -137,6 +197,10 @@ export interface MascotControllerState {
   frameIndex: number;
   /** Fractional frame accumulator [0..1) */
   frameAccum: number;
+  /** Completed repetitions of `activeTransition.repeatSection` */
+  stepRepeatCount: number;
+  /** Play direction inside ping-pong `repeatSection` (+1 forward, -1 reverse) */
+  stepPlayDir: 1 | -1;
   /** Horizontal stage coordinate (8..92%) */
   xPct: number;
   /** Optional click-to-move target coordinate (10..90%) */
@@ -157,8 +221,22 @@ export interface MascotControllerState {
   vxPx: number;
   /** Smoothed instantaneous vertical velocity (px/sec, + upward) */
   vyPx: number;
-  /** Smoothed aerial banking / pitch angle in degrees (-16..+16) */
+  /** Smoothed aerial banking / pitch angle in degrees (-18..+18) */
   bankDeg: number;
+  /** Procedural elastic shear/skew angle in degrees for dynamic C-curve pivots & rapid turns */
+  skewDeg: number;
+  /** Procedural elastic body scale X multiplier (1.0 default) */
+  bodyScaleX: number;
+  /** Procedural elastic body scale Y multiplier (1.0 default) */
+  bodyScaleY: number;
+  /** Countdown timer (ms) for rapid direction-change elastic C-curve recoil */
+  elasticTurnMs: number;
+  /** Signed direction of the active elastic turn recoil (+1 right, -1 left) */
+  elasticTurnDir: 1 | -1;
+  /** Completed batting cycles in yarn-ball play so the yarn periodically hops to the opposite side */
+  yarnCycleCount: number;
+  /** Active arcing terracotta yarn ball hopping over to the opposite side of the cat */
+  yarnHopArc: YarnHopArc | null;
   /** Active cubic Bezier swoop curve when flying to a clicked sky coordinate */
   flightCurve: FlightBezierCurve | null;
   /** Continuous phase parameter (radians) for organic curvy sky patrol */

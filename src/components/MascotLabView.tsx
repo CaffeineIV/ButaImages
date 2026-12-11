@@ -195,15 +195,77 @@ export function MascotLabView({
     };
   }, [selectedClipId, stagePreviewClipId, loadedClips, customBakedClips, mergeLoadedClips]);
 
-  // Gently prefetch primary interactive stage clips in idle slices so mode clicks respond in 0ms
+  // Eagerly prefetch ALL interactive stage clips (actions, reactions, locomotion, floating, sleep, stealth)
+  // in fast background slices right after mount so clicking ANY action responds instantaneously (0ms)!
   useEffect(() => {
     let cancelled = false;
     const batches: string[][] = [
-      ['cat-idle-to-walking', 'cat-walking-to-idle', 'cat-playing-yarn-ball'],
-      ['cat-idle-to-running', 'cat-running-30fps', 'cat-running-to-idle'],
-      ['cat-idle-to-floating', 'cat-floating-loop', 'cat-floating-and-curve', 'cat-floating-to-idle'],
-      ['cat-idle-to-jumping', 'cat-jumping-cycle', 'cat-landing'],
-      ['cat-idle-to-stealth', 'cat-stealth', 'cat-stealth-to-idle', 'cat-curl-up', 'cat-curled-nap', 'cat-wake-from-nap'],
+      // Batch 1: Most-clicked quick actions & reactions
+      [
+        'cat-stretching',
+        'cat-grooming',
+        'cat-rolling-over',
+        'cat-idle-bat-sway',
+        'cat-idle-belly-rub',
+        'cat-idle-pointing',
+        'cat-head-tilt-curious',
+        'cat-happy-purr',
+        'cat-cozy-reading',
+        'cat-hopping',
+        'cat-pouncing',
+        'cat-idle-sneeze-shake',
+        'cat-idle-to-startled-jump',
+      ],
+      // Batch 2: Full jump & landing pipeline
+      [
+        'cat-idle-to-jumping',
+        'cat-running-to-jumping',
+        'cat-jumping-cycle',
+        'cat-landing',
+        'cat-landing-to-walking',
+        'cat-landing-to-running',
+      ],
+      // Batch 3: Walk, Small Front Walk, Run, Pivots & Yarn Ball
+      [
+        'cat-idle-to-walking',
+        'cat-walk-front-small',
+        'cat-walking-to-idle',
+        'cat-walk-pivot',
+        'cat-idle-to-running',
+        'cat-running-30fps',
+        'cat-running-to-idle',
+        'cat-run-pivot',
+        'cat-walking-to-running',
+        'cat-running-to-walking',
+        'cat-playing-yarn-ball',
+      ],
+      // Batch 4: All Floating sub-states & transitions (including Float Walk->Front Idle, Front Stretch, Front Play & Pointing)
+      [
+        'cat-idle-to-floating',
+        'cat-floating',
+        'cat-floating-loop',
+        'cat-float-walk-to-front',
+        'cat-floating-and-curve',
+        'cat-floating-c-stretch',
+        'cat-floating-front-stretch',
+        'cat-floating-front-play',
+        'cat-floating-twirl',
+        'cat-floating-pointing',
+        'cat-floating-to-idle',
+        'cat-floating-to-idle-descent',
+        'cat-floating-to-running',
+        'cat-jumping-to-floating',
+      ],
+      // Batch 5: Stealth & Sleep families
+      [
+        'cat-idle-to-stealth',
+        'cat-stealth',
+        'cat-stealth-to-idle',
+        'cat-stealth-to-pouncing',
+        'cat-curl-up',
+        'cat-curled-nap',
+        'cat-wake-from-nap',
+      ],
     ];
     let batchIdx = 0;
     let timerId = 0;
@@ -212,7 +274,7 @@ export function MascotLabView({
       if (cancelled || batchIdx >= batches.length) return;
       const ids = batches[batchIdx++].filter((id) => !getCachedMascotClip(id));
       if (ids.length === 0) {
-        timerId = window.setTimeout(runNextBatch, 60);
+        timerId = window.setTimeout(runNextBatch, 24);
         return;
       }
       loadMascotClips(ids)
@@ -222,12 +284,12 @@ export function MascotLabView({
         .catch(() => {})
         .finally(() => {
           if (!cancelled && batchIdx < batches.length) {
-            timerId = window.setTimeout(runNextBatch, 180);
+            timerId = window.setTimeout(runNextBatch, 45);
           }
         });
     };
 
-    timerId = window.setTimeout(runNextBatch, 350);
+    timerId = window.setTimeout(runNextBatch, 60);
     return () => {
       cancelled = true;
       window.clearTimeout(timerId);

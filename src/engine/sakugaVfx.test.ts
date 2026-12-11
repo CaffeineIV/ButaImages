@@ -63,3 +63,42 @@ test('SakugaVfxEngine triggers magical float clouds with stardust motes, halo ri
   assert.ok(yarnKinds.has('kira'));
   assert.ok(yarnKinds.has('ticks'));
 });
+
+test('SakugaVfxEngine triggers elastic floating leap launch/recoil and stretchy C-curve pivot effects', () => {
+  const vfx = new SakugaVfxEngine({ rng: () => 0.5 });
+
+  vfx.triggerFloatLeapLaunch(260, 130, 150, -40);
+  const launchKinds = new Set(vfx.getActiveKinds());
+  assert.ok(launchKinds.has('donut'));
+  assert.ok(launchKinds.has('magic-ring'));
+  assert.ok(launchKinds.has('lines'));
+  assert.ok(launchKinds.has('magic-mote'));
+  assert.ok(vfx.scaleXSpring.vel > 1.5, 'Leap launch should trigger elastic stretch spring impulse');
+
+  vfx.clear();
+  vfx.triggerFloatLeapRecoil(520, 110);
+  const recoilKinds = new Set(vfx.getActiveKinds());
+  assert.ok(recoilKinds.has('puff'));
+  assert.ok(recoilKinds.has('magic-ring'));
+  assert.ok(recoilKinds.has('kira'));
+  assert.ok(vfx.scaleYSpring.vel > 1.0, 'Leap recoil should trigger elastic settle spring impulse');
+
+  vfx.clear();
+  vfx.triggerPivotCurve(400, 260, 1, true);
+  const pivotKinds = new Set(vfx.getActiveKinds());
+  assert.ok(pivotKinds.has('puff'));
+  assert.ok(pivotKinds.has('wob'));
+  assert.ok(pivotKinds.has('ticks'));
+
+  vfx.clear();
+  vfx.triggerYarnHop(320, 440, 260);
+  const hopKinds = new Set(vfx.getActiveKinds());
+  assert.ok(hopKinds.has('kira'), 'Yarn hop should spawn playful sparkle glint');
+  assert.ok(hopKinds.has('ticks'), 'Yarn hop should spawn paw bat ticks');
+  assert.ok(hopKinds.has('puff'), 'Yarn hop should spawn soft dust puff');
+  for (let i = 0; i < 40; i++) {
+    vfx.step(0.03);
+  }
+  assert.equal(vfx.activeCount, 0, 'Yarn hop effects must expire cleanly');
+});
+

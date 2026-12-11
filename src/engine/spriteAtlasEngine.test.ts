@@ -101,9 +101,11 @@ test('atlas cache keys distinguish coat colors, shadow mode, and dpr cleanly', (
   assert.notEqual(pDefault.coat, pGinger.coat);
   assert.notEqual(pDefault.ink, pGinger.ink);
 
-  const k1 = buildAtlasCacheKey(clip, pDefault, 2, false);
-  const k2 = buildAtlasCacheKey(clip, pGinger, 2, false);
-  const k3 = buildAtlasCacheKey(clip, pDefault, 2, true);
+  const k1 = buildAtlasCacheKey(clip, pDefault, 2, false, true);
+  const k2 = buildAtlasCacheKey(clip, pGinger, 2, false, true);
+  const k3 = buildAtlasCacheKey(clip, pDefault, 2, true, true);
+  const k4 = buildAtlasCacheKey(clip, pDefault, 2, false, false);
   assert.notEqual(k1, k2);
   assert.notEqual(k1, k3);
+  assert.notEqual(k1, k4);
 });

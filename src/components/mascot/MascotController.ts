@@ -31,6 +31,7 @@ import type {
   PlayActionOptions,
   ReactionAnimationName,
   TemporaryActionName,
+  YarnHopArc,
 } from './mascot.types';
 
 export interface StepControllerOptions {
@@ -48,6 +49,31 @@ function clamp(v: number, min: number, max: number): number {
 function smoothstep01(t: number): number {
   const u = clamp(t, 0, 1);
   return u * u * (3 - 2 * u);
+}
+
+/**
+ * Evaluates a clip's optional relieving pose-hold rate multiplier at a given frame index.
+ * Smoothly decelerates into peak stretch poses (e.g. High-Arch and Deep Front-Bow) so the
+ * mascot lingers naturally with a relieving cat-stretch cadence before easing out.
+ */
+export function getPoseHoldRateMul(
+  clip: Pick<BakedAnimationClip, 'poseHolds'> | undefined,
+  frameIndex: number,
+): number {
+  const holds = clip?.poseHolds;
+  if (!holds || holds.length === 0) return 1;
+  let mul = 1;
+  for (const hold of holds) {
+    if (frameIndex >= hold.startIndex && frameIndex <= hold.endIndex) {
+      const span = Math.max(1, hold.endIndex - hold.startIndex);
+      const t = (frameIndex - hold.startIndex) / span; // 0..1 across hold zone
+      // Bell-shaped ease so middle frames linger deepest while edges blend smoothly (0.65..1.0 weight)
+      const bell = 0.65 + 0.35 * Math.sin(Math.PI * t);
+      const effectiveRate = 1 - (1 - clamp(hold.rateMul, 0.1, 1)) * bell;
+      if (effectiveRate < mul) mul = effectiveRate;
+    }
+  }
+  return mul;
 }
 
 /**
@@ -94,6 +120,7 @@ export function buildFlightBezierCurve(
   x3: number,
   y3: number,
   maxLiftPx = 140,
+  elasticLeap = true,
 ): FlightBezierCurve {
   const clampedX3 = clamp(x3, 10, 90);
   const clampedY3 = clamp(y3, 24, maxLiftPx);
@@ -101,17 +128,26 @@ export function buildFlightBezierCurve(
   const dy = clampedY3 - y0;
   const dist = Math.hypot(dx * 6.5, dy);
 
-  // Arc gracefully upward when gliding horizontally, or S-curve dramatically when diving/climbing
-  const arcLift = clamp(24 + Math.abs(dx) * 0.72, 22, 58);
-  const peakDir = y0 + dy * 0.5 + arcLift > maxLiftPx ? -0.65 : 1;
-  const swayX = Math.abs(dx) < 12 ? (x0 < 50 ? 14 : -14) : 0;
+  // Expressive magical upward rainbow C-arc sweeping across the sky!
+  // Arch positively upwards almost always; only dip gently when both endpoints are pinned right against the top ceiling.
+  const midY = y0 + dy * 0.5;
+  const ceilingPx = maxLiftPx + 14;
+  const headroom = Math.max(0, ceilingPx - midY);
+  const wantsUpwardArc = headroom >= 14 || Math.min(y0, clampedY3) < maxLiftPx - 14;
+  const desiredArc = clamp(28 + Math.abs(dx) * 0.78, 26, 58);
+  const signedArc = wantsUpwardArc
+    ? clamp(Math.min(desiredArc, Math.max(20, headroom * 0.94)), 20, 58)
+    : -clamp(desiredArc * 0.42, 16, 26);
+  const swayX = Math.abs(dx) < 12 ? (x0 < 50 ? 15 : -15) : 0;
 
   const cx1 = clamp(x0 + dx * 0.28 + swayX, 8, 92);
-  const cy1 = clamp(y0 + dy * 0.18 + arcLift * peakDir, 22, maxLiftPx + 8);
-  const cx2 = clamp(x0 + dx * 0.72 - swayX * 0.5, 8, 92);
-  const cy2 = clamp(y0 + dy * 0.88 + arcLift * 0.65 * peakDir, 22, maxLiftPx + 8);
+  const cy1 = clamp(y0 + dy * 0.22 + signedArc, 22, ceilingPx);
+  const cx2 = clamp(x0 + dx * 0.72 - swayX * 0.45, 8, 92);
+  const cy2 = clamp(y0 + dy * 0.78 + signedArc * 0.92, 22, ceilingPx);
 
-  const durationMs = clamp(Math.round(820 + dist * 2.3), 850, 1850);
+  const durationMs = elasticLeap
+    ? clamp(Math.round(740 + dist * 1.85), 760, 1460)
+    : clamp(Math.round(820 + dist * 2.3), 850, 1850);
 
   return {
     x0,
@@ -124,6 +160,9 @@ export function buildFlightBezierCurve(
     y3: clampedY3,
     elapsedMs: 0,
     durationMs,
+    elasticLeap,
+    launchFired: false,
+    recoilFired: false,
   };
 }
 
@@ -131,16 +170,31 @@ function createTurnPivotStep(mode: 'walk' | 'run'): MascotTransitionStep {
   if (mode === 'run') {
     return {
       clipId: 'cat-run-pivot',
-      label: 'Run Skid Pivot',
-      moveSpeedPx: 95,
+      label: 'Run C-Pivot',
+      moveSpeedPx: 108,
       flipsOnComplete: true,
     };
   }
   return {
     clipId: 'cat-walk-pivot',
-    label: 'Walk Pivot',
-    moveSpeedPx: 36,
+    label: 'Walk C-Pivot',
+    moveSpeedPx: 42,
     flipsOnComplete: true,
+  };
+}
+
+function buildYarnHopArc(xPct: number, currentFacing: 'left' | 'right'): YarnHopArc {
+  const dir = currentFacing === 'right' ? 1 : -1;
+  const nextFacing: 'left' | 'right' = currentFacing === 'right' ? 'left' : 'right';
+  const offsetPct = 6.5;
+  return {
+    fromXPct: clamp(xPct + dir * offsetPct, 8, 92),
+    toXPct: clamp(xPct - dir * offsetPct, 8, 92),
+    elapsedMs: 0,
+    durationMs: 560,
+    peakHeightPx: 62,
+    nextFacing,
+    flippedCat: false,
   };
 }
 
@@ -159,6 +213,8 @@ export function createInitialMascotControllerState(
     statusLabel: def.label,
     frameIndex: 0,
     frameAccum: 0,
+    stepRepeatCount: 0,
+    stepPlayDir: 1,
     xPct: 28,
     targetXPct: null,
     targetLiftPx: null,
@@ -170,6 +226,13 @@ export function createInitialMascotControllerState(
     vxPx: 0,
     vyPx: 0,
     bankDeg: 0,
+    skewDeg: 0,
+    bodyScaleX: 1,
+    bodyScaleY: 1,
+    elasticTurnMs: 0,
+    elasticTurnDir: 1,
+    yarnCycleCount: 0,
+    yarnHopArc: null,
     flightCurve: null,
     flightPhase: 0,
     cruiseAltitudePx: def.hoverLiftPx ?? 74,
@@ -232,11 +295,22 @@ export function controllerSetAnimation(
   ) {
     if (shouldBuildFlightCurve) {
       const destLift = clampedLift ?? state.cruiseAltitudePx;
-      const curve = buildFlightBezierCurve(state.xPct, Math.max(24, state.liftPx), clampedTarget!, destLift);
+      const curve = buildFlightBezierCurve(
+        state.xPct,
+        Math.max(24, state.liftPx),
+        clampedTarget!,
+        destLift,
+        140,
+        true,
+      );
       return {
         ...state,
         previousPersistent: target,
         pendingPersistent: null,
+        activeClipId: 'cat-floating-and-curve',
+        statusLabel: 'Floating Leap',
+        frameIndex: 0,
+        frameAccum: 0,
         targetXPct: clampedTarget,
         targetLiftPx: destLift,
         facing: nextFacing,
@@ -274,10 +348,15 @@ export function controllerSetAnimation(
         statusLabel: pivotStep.label,
         frameIndex: 0,
         frameAccum: 0,
+        stepRepeatCount: 0,
+        stepPlayDir: 1,
         targetXPct: clampedTarget,
         targetLiftPx: clampedLift,
         // Keep current facing during the 180-degree pivot clip; flipsOnComplete flips cleanly at the end!
         facing: state.facing,
+        elasticTurnMs: 420,
+        elasticTurnDir: state.facing === 'right' ? 1 : -1,
+        yarnHopArc: null,
         lastVfxEvents: [
           {
             type: target === 'run' ? 'skid-stop' : 'dash-puff',
@@ -371,11 +450,17 @@ export function controllerSetAnimation(
       transitionQueue: rest,
       activeClipId: first.clipId,
       statusLabel: first.label,
-      frameIndex: 0,
+      frameIndex: first.startFrameIndex ?? 0,
       frameAccum: 0,
+      stepRepeatCount: 0,
+      stepPlayDir: 1,
       targetXPct: clampedTarget,
       targetLiftPx: clampedLift,
       facing: needsLeadPivot ? state.facing : nextFacing,
+      elasticTurnMs: needsLeadPivot ? 420 : state.elasticTurnMs,
+      elasticTurnDir: needsLeadPivot ? (state.facing === 'right' ? 1 : -1) : state.elasticTurnDir,
+      yarnHopArc: null,
+      yarnCycleCount: 0,
       flightCurve: null,
       hoverHoldMs: 0,
       cruiseAltitudePx: clampedLift ?? targetDef.hoverLiftPx ?? state.cruiseAltitudePx,
@@ -390,13 +475,17 @@ export function controllerSetAnimation(
     pendingPersistent: null,
     activeTransition: null,
     transitionQueue: [],
-    activeClipId: targetDef.clipId,
-    statusLabel: targetDef.label,
+    activeClipId: nextCurve ? 'cat-floating-and-curve' : targetDef.clipId,
+    statusLabel: nextCurve ? 'Floating Leap' : targetDef.label,
     frameIndex: 0,
     frameAccum: 0,
+    stepRepeatCount: 0,
+    stepPlayDir: 1,
     targetXPct: clampedTarget,
     targetLiftPx: clampedLift,
     facing: nextFacing,
+    yarnHopArc: null,
+    yarnCycleCount: 0,
     flightCurve: nextCurve,
     bankDeg: isFloatAnimation(target) ? state.bankDeg : 0,
     liftPx: isFloatAnimation(target) ? Math.max(24, state.liftPx || (targetDef.hoverLiftPx ?? 72)) : 0,
@@ -407,14 +496,19 @@ export function controllerSetAnimation(
 }
 
 /**
- * Convenience command to fly smoothly along a cubic Bezier swoop curve to `(targetXPct, targetLiftPx)`.
+ * Convenience command to leap elastically along a cubic Bezier C-arc to `(targetXPct, targetLiftPx)`.
+ * Preserves Idle Floating (`float-front`) if the mascot was hovering front-facing!
  */
 export function controllerFlyTo(
   state: MascotControllerState,
   targetXPct: number,
   targetLiftPx: number,
 ): MascotControllerState {
-  return controllerSetAnimation(state, 'float', {
+  const targetMode: PersistentAnimationName =
+    state.currentAnimation === 'float-front' || state.previousPersistent === 'float-front'
+      ? 'float-front'
+      : 'float';
+  return controllerSetAnimation(state, targetMode, {
     targetXPct,
     targetLiftPx,
     force: true,
@@ -430,6 +524,46 @@ export function controllerSetFacing(
   state: MascotControllerState,
   dir: 'left' | 'right',
 ): MascotControllerState {
+  // Handle rapid mid-pivot direction changes by elastically re-curving into a fresh C-curve!
+  if (
+    state.activeTransition &&
+    (state.activeTransition.clipId === 'cat-walk-pivot' ||
+      state.activeTransition.clipId === 'cat-run-pivot')
+  ) {
+    const isRun = state.activeTransition.clipId === 'cat-run-pivot';
+    const currentExitFacing: 'left' | 'right' = state.facing === 'right' ? 'left' : 'right';
+    if (dir === currentExitFacing) {
+      return { ...state, lastVfxEvents: [] };
+    }
+    // User reversed direction AGAIN mid-pivot -> whip elastically into the newly requested direction!
+    const pivotStep = createTurnPivotStep(isRun ? 'run' : 'walk');
+    return {
+      ...state,
+      facing: currentExitFacing,
+      pendingPersistent: isRun ? 'run' : 'walk',
+      activeTransition: pivotStep,
+      transitionQueue: [],
+      activeClipId: pivotStep.clipId,
+      statusLabel: pivotStep.label,
+      frameIndex: 2,
+      frameAccum: 0,
+      stepRepeatCount: 0,
+      stepPlayDir: 1,
+      targetXPct: null,
+      elasticTurnMs: 420,
+      elasticTurnDir: dir === 'right' ? 1 : -1,
+      lastVfxEvents: [
+        {
+          type: 'pivot-curve',
+          xPct: state.xPct,
+          liftPx: 0,
+          facing: currentExitFacing,
+          intensity: isRun ? 1.15 : 0.78,
+        },
+      ],
+    };
+  }
+
   if (state.facing === dir) {
     return { ...state, lastVfxEvents: [] };
   }
@@ -449,9 +583,13 @@ export function controllerSetFacing(
       statusLabel: pivotStep.label,
       frameIndex: 0,
       frameAccum: 0,
+      stepRepeatCount: 0,
+      stepPlayDir: 1,
       targetXPct: null,
       // Keep current facing during the 180-degree turnaround; flips cleanly to `dir` on completion!
       facing: state.facing,
+      elasticTurnMs: 420,
+      elasticTurnDir: state.facing === 'right' ? 1 : -1,
       lastVfxEvents: [
         {
           type: mode === 'run' ? 'skid-stop' : 'dash-puff',
@@ -475,7 +613,19 @@ export function controllerSetFacing(
       flightCurve: null,
       flightPhase: alignedPhase,
       hoverHoldMs: 0,
-      lastVfxEvents: [],
+      elasticTurnMs: 360,
+      elasticTurnDir: dir === 'right' ? 1 : -1,
+      lastVfxEvents: [
+        {
+          type: 'float-wisp',
+          xPct: state.xPct,
+          liftPx: Math.max(28, state.liftPx),
+          facing: dir,
+          vxPx: dir === 'right' ? 65 : -65,
+          vyPx: 14,
+          accent: true,
+        },
+      ],
     };
   }
 
@@ -483,8 +633,25 @@ export function controllerSetFacing(
     ...state,
     facing: dir,
     targetXPct: null,
+    yarnHopArc: null,
+    yarnCycleCount: 0,
+    elasticTurnMs: 260,
+    elasticTurnDir: dir === 'right' ? 1 : -1,
     lastVfxEvents: [],
   };
+}
+
+function buildAutoLeapCurve(state: MascotControllerState, maxLiftPx = 138): FlightBezierCurve {
+  const startLift = Math.max(44, state.liftPx || state.cruiseAltitudePx || 74);
+  const goRight = state.xPct < 52;
+  const destX = goRight
+    ? clamp(state.xPct + 44, 68, 84)
+    : clamp(state.xPct - 44, 16, 32);
+  const destLift =
+    startLift > 88
+      ? clamp(startLift - 24, 48, 76)
+      : clamp(startLift + 26, 86, Math.min(126, maxLiftPx - 10));
+  return buildFlightBezierCurve(state.xPct, startLift, destX, destLift, maxLiftPx, true);
 }
 
 function startTemporaryOrReactionNow(
@@ -497,6 +664,41 @@ function startTemporaryOrReactionNow(
     currentDef.category === 'persistent'
       ? (state.currentAnimation as PersistentAnimationName)
       : state.previousPersistent;
+  const isAirborneFloat = isFloatAnimation(returnPersistent);
+
+  // Magical Elastic Floating Leap when already floating!
+  if ((action === 'float-leap' || (action === 'jump' && isAirborneFloat)) && isAirborneFloat) {
+    const curve = buildAutoLeapCurve(state, 138);
+    const leapFacing: 'left' | 'right' = curve.x3 >= curve.x0 ? 'right' : 'left';
+    return {
+      ...state,
+      currentAnimation: 'float-leap',
+      previousPersistent: returnPersistent,
+      pendingPersistent: null,
+      activeTransition: null,
+      transitionQueue: [],
+      activeClipId: 'cat-floating-and-curve',
+      statusLabel: 'Floating Leap',
+      frameIndex: 0,
+      frameAccum: 0,
+      facing: leapFacing,
+      flightCurve: curve,
+      cruiseAltitudePx: curve.y3,
+      hoverHoldMs: 0,
+      bankDeg: 0,
+      lastVfxEvents: [
+        {
+          type: 'float-wisp',
+          xPct: state.xPct,
+          liftPx: Math.max(36, state.liftPx),
+          facing: leapFacing,
+          vxPx: (curve.x3 - curve.x0) * 6,
+          vyPx: curve.y3 - curve.y0,
+          accent: true,
+        },
+      ],
+    };
+  }
 
   // Ensure jump/pounce have runway if near stage edge
   let nextFacing = state.facing;
@@ -513,7 +715,7 @@ function startTemporaryOrReactionNow(
     events.push({
       type: 'startled-burst',
       xPct: state.xPct,
-      liftPx: 0,
+      liftPx: isAirborneFloat ? Math.max(48, state.liftPx) : 0,
       facing: nextFacing,
     });
   } else if (action === 'jump' && first?.isJumpArc === 'takeoff') {
@@ -522,6 +724,21 @@ function startTemporaryOrReactionNow(
       xPct: state.xPct,
       liftPx: 0,
       facing: nextFacing,
+    });
+  } else if (
+    action === 'float-stretch' ||
+    action === 'float-front-stretch' ||
+    action === 'float-leap' ||
+    (action === 'stretch' && isAirborneFloat)
+  ) {
+    events.push({
+      type: 'float-wisp',
+      xPct: state.xPct,
+      liftPx: Math.max(32, state.liftPx || state.cruiseAltitudePx),
+      facing: nextFacing,
+      vxPx: 0,
+      vyPx: 18,
+      accent: true,
     });
   }
 
@@ -536,9 +753,21 @@ function startTemporaryOrReactionNow(
     statusLabel: first ? first.label : actionDef.label,
     frameIndex: 0,
     frameAccum: 0,
+    stepRepeatCount: 0,
+    stepPlayDir: 1,
     facing: nextFacing,
+    yarnHopArc: null,
+    yarnCycleCount: 0,
     flightCurve: null,
     bankDeg: 0,
+    elasticTurnMs:
+      action === 'walk-pivot' || action === 'run-pivot' ? 420 : state.elasticTurnMs,
+    elasticTurnDir:
+      action === 'walk-pivot' || action === 'run-pivot'
+        ? nextFacing === 'right'
+          ? 1
+          : -1
+        : state.elasticTurnDir,
     lastVfxEvents: events,
   };
 }
@@ -612,22 +841,33 @@ export function controllerClearQueue(state: MascotControllerState): MascotContro
 function computeStepLiftPx(
   activeTransition: MascotTransitionStep | null,
   currentAnimation: MascotAnimationName,
+  previousPersistent: PersistentAnimationName,
   exactFrame: number,
   totalFrames: number,
   prevLiftPx: number,
   cruiseAltitudePx: number,
+  elapsedMs: number,
 ): number {
+  const baseAirLift = Math.max(54, cruiseAltitudePx || 74);
+  const airborneHoverBob = Math.sin(elapsedMs * 0.0028) * 7;
+
   if (activeTransition?.isJumpArc) {
     const u = clamp(exactFrame / Math.max(1, totalFrames), 0, 1);
+    const handoffLiftPx = 22;
     if (activeTransition.isJumpArc === 'takeoff') {
-      return u < 0.68 ? 0 : ((u - 0.68) / 0.32) * 20;
+      // Smooth C1 ease-in takeoff: planted coil (0..0.60) -> smooth acceleration into 22px liftoff
+      if (u <= 0.60) return 0;
+      const t = smoothstep01((u - 0.60) / 0.40);
+      return handoffLiftPx * t * t;
     }
     if (activeTransition.isJumpArc === 'airborne') {
-      const parabola = 4 * u * (1 - u);
-      return 20 + parabola * 68;
+      // Single continuous sinusoidal gravity parabola: starts at exact 22px, peaks smoothly at 88px, descends to exact 22px
+      const arch = Math.pow(Math.max(0, Math.sin(Math.PI * u)), 1.08);
+      return handoffLiftPx + arch * 66;
     }
-    // landing
-    return Math.max(0, 20 * (1 - u * 4.5));
+    // landing: starts at exact 22px and cushions smoothly onto 0px with zero cliff drop
+    const cushion = 1 - smoothstep01(u / 0.36);
+    return handoffLiftPx * Math.pow(cushion, 1.35);
   }
 
   if (
@@ -637,7 +877,7 @@ function computeStepLiftPx(
     activeTransition?.clipId === 'cat-jumping-to-floating'
   ) {
     const u = smoothstep01(exactFrame / Math.max(1, totalFrames));
-    return u * Math.max(48, cruiseAltitudePx);
+    return u * baseAirLift;
   }
 
   if (
@@ -647,6 +887,32 @@ function computeStepLiftPx(
   ) {
     const u = smoothstep01(exactFrame / Math.max(1, totalFrames));
     return Math.max(0, prevLiftPx * (1 - u * 0.22));
+  }
+
+  // Keep mid-air turn, stretch, play, pointing & floating reactions weightlessly airborne instead of snapping to the floor!
+  if (
+    activeTransition?.clipId === 'cat-float-walk-to-front' ||
+    activeTransition?.clipId === 'cat-floating-c-stretch' ||
+    activeTransition?.clipId === 'cat-floating-front-stretch' ||
+    activeTransition?.clipId === 'cat-floating-front-play' ||
+    activeTransition?.clipId === 'cat-floating-pointing' ||
+    currentAnimation === 'float-stretch' ||
+    currentAnimation === 'float-front-stretch' ||
+    currentAnimation === 'float-front-play' ||
+    currentAnimation === 'float-point'
+  ) {
+    return Math.max(36, baseAirLift + airborneHoverBob);
+  }
+
+  if (isFloatAnimation(previousPersistent)) {
+    if (currentAnimation === 'startled-jump') {
+      const u = clamp(exactFrame / Math.max(1, totalFrames), 0, 1);
+      const pop = u > 0.12 && u < 0.76 ? 4 * ((u - 0.12) / 0.64) * (1 - (u - 0.12) / 0.64) * 30 : 0;
+      return Math.max(38, baseAirLift + airborneHoverBob + pop);
+    }
+    if (currentAnimation === 'sneeze-shake' || currentAnimation === 'stretch') {
+      return Math.max(36, baseAirLift + airborneHoverBob);
+    }
   }
 
   if (currentAnimation === 'startled-jump') {
@@ -698,12 +964,28 @@ export function stepMascotController(
         nextAction as TemporaryActionName | ReactionAnimationName,
       );
     }
+    const nextElasticMs = Math.max(0, state.elasticTurnMs - safeDt);
+    let idleSkew = 0;
+    let idleScaleX = 1;
+    let idleScaleY = 1;
+    if (nextElasticMs > 0) {
+      const t = 1 - nextElasticMs / 260;
+      const wave = Math.sin(t * Math.PI * 1.4) * Math.exp(-t * 2.5);
+      idleSkew = state.elasticTurnDir * wave * 8;
+      idleScaleX = 1 + wave * 0.08;
+      idleScaleY = 1 - wave * 0.05;
+    }
     return {
       ...state,
       liftPx: 0,
       vxPx: 0,
       vyPx: 0,
       bankDeg: 0,
+      skewDeg: idleSkew,
+      bodyScaleX: idleScaleX,
+      bodyScaleY: idleScaleY,
+      elasticTurnMs: nextElasticMs,
+      yarnHopArc: null,
       flightCurve: null,
       lastVfxEvents: [],
       elapsedMs: nextElapsedMs,
@@ -715,8 +997,23 @@ export function stepMascotController(
   const baseFps = Math.max(1, activeClip?.fps ?? 24);
   const isTransitionStep =
     Boolean(state.activeTransition) && currentDef.category === 'persistent';
+
+  // Smooth gravity hang-time modulation during jump arcs + relieving slow-motion pose holds during stretches!
+  let phaseRateMul = 1;
+  const poseHoldRateMul = getPoseHoldRateMul(activeClip, state.frameIndex);
+  if (state.activeTransition?.isJumpArc === 'takeoff') {
+    phaseRateMul = 1.28;
+  } else if (state.activeTransition?.isJumpArc === 'airborne') {
+    const jumpU = clamp((state.frameIndex + state.frameAccum) / Math.max(1, frameCount), 0, 1);
+    phaseRateMul = 0.86 - 0.16 * Math.sin(Math.PI * jumpU);
+  } else if (state.activeTransition?.isJumpArc === 'landing') {
+    phaseRateMul = 0.92;
+  }
+  phaseRateMul *= poseHoldRateMul;
+
   const speedMul =
     clamp(state.speed, 0.25, 4) *
+    phaseRateMul *
     (isTransitionStep ? clamp(options.transitionSpeedMultiplier ?? 1, 0.25, 4) : 1);
 
   const accum = state.frameAccum + dtSec * baseFps * speedMul;
@@ -731,12 +1028,48 @@ export function stepMascotController(
   let vxPx = state.vxPx;
   let vyPx = state.vyPx;
   let bankDeg = state.bankDeg;
+  let skewDeg = 0;
+  let bodyScaleX = 1;
+  let bodyScaleY = 1;
+  // Subtle relieving chest-sigh elongation while lingering inside a stretch pose-hold zone
+  if (poseHoldRateMul < 0.78) {
+    const holdIntensity = clamp((0.78 - poseHoldRateMul) / 0.58, 0, 1);
+    const sighWave = 0.5 + 0.5 * Math.sin(nextElapsedMs * 0.0042);
+    bodyScaleX = 1 + holdIntensity * (0.018 + 0.016 * sighWave);
+    bodyScaleY = 1 + holdIntensity * (0.012 - 0.01 * sighWave);
+  }
+  let elasticTurnMs = Math.max(0, state.elasticTurnMs - safeDt);
+  let elasticTurnDir = state.elasticTurnDir;
+  let yarnCycleCount = state.yarnCycleCount;
+  let yarnHopArc = state.yarnHopArc;
   let flightCurve = state.flightCurve;
   let flightPhase = state.flightPhase;
   let cruiseAltitudePx = state.cruiseAltitudePx;
   let hoverHoldMs = state.hoverHoldMs;
   let vfxCooldownMs = Math.max(0, state.vfxCooldownMs - safeDt);
   let activeClipId = state.activeClipId;
+  let statusLabel = state.statusLabel;
+  let forcedFrameIndex: number | null = null;
+
+  // Step active yarn ball hop arc (if the yarn is arcing over to the other side of the cat!)
+  if (yarnHopArc) {
+    const nextArcMs = yarnHopArc.elapsedMs + safeDt * clamp(state.speed, 0.25, 4);
+    const arcU = clamp(nextArcMs / Math.max(1, yarnHopArc.durationMs), 0, 1);
+    let flippedCat = Boolean(yarnHopArc.flippedCat);
+    if (!flippedCat && arcU >= 0.52) {
+      flippedCat = true;
+      facing = yarnHopArc.nextFacing;
+      elasticTurnMs = 280;
+      elasticTurnDir = facing === 'right' ? 1 : -1;
+      events.push({ type: 'yarn-glint', xPct, liftPx: 0, facing });
+    }
+    if (arcU >= 1) {
+      facing = yarnHopArc.nextFacing;
+      yarnHopArc = null;
+    } else {
+      yarnHopArc = { ...yarnHopArc, elapsedMs: nextArcMs, flippedCat };
+    }
+  }
 
   const isCurvyFloating = !state.activeTransition && isFloatAnimation(state.currentAnimation);
 
@@ -746,82 +1079,287 @@ export function stepMascotController(
     const speedFactor = clamp(state.speed, 0.25, 4);
 
     if (flightCurve) {
-      // Silky magical Cubic Bezier Swoop to clicked sky coordinate!
+      // Magical Elastic Recoily Leap along Cubic Bezier C-Curve!
       const nextCurveElapsed = flightCurve.elapsedMs + safeDt * speedFactor;
       const rawU = clamp(nextCurveElapsed / Math.max(1, flightCurve.durationMs), 0, 1);
-      const easedU = smoothstep01(rawU);
-      const pt = evaluateFlightBezier(flightCurve, easedU);
+      const isElastic = flightCurve.elasticLeap !== false;
+      let nextLaunchFired = Boolean(flightCurve.launchFired);
+      let nextRecoilFired = Boolean(flightCurve.recoilFired);
 
-      xPct = clamp(pt.x, 8, 92);
-      liftPx = clamp(pt.y, 24, maxFlightLift);
+      if (isElastic) {
+        const launchDx = flightCurve.x3 - flightCurve.x0;
+        const launchDir = launchDx >= 0 ? 1 : -1;
+        const arrDx = flightCurve.x3 - flightCurve.cx2;
+        const arrDy = flightCurve.y3 - flightCurve.cy2;
+        const arrLen = Math.max(0.01, Math.hypot(arrDx, arrDy));
+
+        if (rawU < 0.2) {
+          // Phase 1: Elastic coil anticipation (pull back slightly before snapping forward)
+          const coilT = rawU / 0.2;
+          const coilWave = Math.sin(coilT * Math.PI);
+          xPct = clamp(flightCurve.x0 - launchDir * coilWave * 2.4, 8, 92);
+          liftPx = clamp(flightCurve.y0 - coilWave * 6, 24, maxFlightLift);
+          facing = launchDx >= 0 ? 'right' : 'left';
+          forcedFrameIndex = Math.min(3, Math.floor(coilT * 4));
+          bodyScaleX = 1 - 0.1 * coilWave;
+          bodyScaleY = 1 + 0.11 * coilWave;
+          skewDeg = -launchDir * 7 * coilWave;
+        } else if (rawU < 0.78) {
+          // Phase 2: Snappy elastic stretch & C-curve arc across the page!
+          if (!nextLaunchFired) {
+            nextLaunchFired = true;
+            events.push({
+              type: 'float-leap-launch',
+              xPct,
+              liftPx,
+              facing: launchDx >= 0 ? 'right' : 'left',
+              vxPx: launchDx * 7.5,
+              vyPx: flightCurve.cy1 - flightCurve.y0,
+              accent: true,
+            });
+          }
+          const flightT = (rawU - 0.2) / 0.58;
+          const easedU = 0.4 * smoothstep01(flightT) + 0.6 * (1 - Math.pow(1 - flightT, 2.25));
+          const pt = evaluateFlightBezier(flightCurve, easedU);
+          xPct = clamp(pt.x, 8, 92);
+          liftPx = clamp(pt.y, 24, maxFlightLift);
+          if (Math.abs(pt.dx) > 2.2) {
+            facing = pt.dx >= 0 ? 'right' : 'left';
+          }
+          forcedFrameIndex = Math.min(13, 4 + Math.floor(flightT * 10));
+          const stretchArc = Math.sin(flightT * Math.PI);
+          bodyScaleX = 1 + 0.14 * stretchArc;
+          bodyScaleY = 1 - 0.09 * stretchArc;
+          skewDeg = launchDir * 9 * stretchArc;
+        } else {
+          // Phase 3: Elastic rubbery recoil & overshoot settle onto target!
+          if (!nextRecoilFired) {
+            nextRecoilFired = true;
+            events.push({
+              type: 'float-leap-recoil',
+              xPct: flightCurve.x3,
+              liftPx: flightCurve.y3,
+              facing,
+            });
+          }
+          const recoilT = clamp((rawU - 0.78) / 0.22, 0, 1);
+          const overshoot = Math.sin(recoilT * Math.PI) * Math.exp(-recoilT * 1.8) * (1 - recoilT * 0.4);
+          xPct = clamp(flightCurve.x3 + (arrDx / arrLen) * overshoot * 3.4, 8, 92);
+          liftPx = clamp(flightCurve.y3 + (arrDy / arrLen) * overshoot * 9, 24, maxFlightLift);
+          forcedFrameIndex = Math.min(17, 14 + Math.floor(recoilT * 4));
+          bodyScaleX = 1 - 0.08 * overshoot;
+          bodyScaleY = 1 + 0.09 * overshoot;
+          skewDeg = -launchDir * 6 * overshoot;
+        }
+
+        if (options.clips['cat-floating-and-curve']) {
+          activeClipId = 'cat-floating-and-curve';
+        }
+        statusLabel = 'Floating Leap';
+      } else {
+        const easedU = smoothstep01(rawU);
+        const pt = evaluateFlightBezier(flightCurve, easedU);
+        xPct = clamp(pt.x, 8, 92);
+        liftPx = clamp(pt.y, 24, maxFlightLift);
+        if (Math.abs(pt.dx) > 2.2) {
+          facing = pt.dx >= 0 ? 'right' : 'left';
+        }
+      }
 
       const instVx = (((xPct - prevX) / 100) * stageWidth) / Math.max(0.004, dtSec);
       const instVy = (liftPx - prevLift) / Math.max(0.004, dtSec);
-      const blend = 1 - Math.exp(-safeDt / 85);
+      const blend = 1 - Math.exp(-safeDt / 70);
       vxPx = vxPx + (instVx - vxPx) * blend;
       vyPx = vyPx + (instVy - vyPx) * blend;
 
-      // Always face the exact direction of travel along the Bezier tangent!
-      if (Math.abs(pt.dx) > 2.2) {
-        facing = pt.dx >= 0 ? 'right' : 'left';
-      } else if (Math.abs(vxPx) > 10) {
-        facing = vxPx >= 0 ? 'right' : 'left';
-      }
-
       if (rawU >= 1) {
-        // Arrived serenely -> hover gently in place for ~2.2s before resuming slow dreamy sky drift
+        // Arrived with elastic settle -> rest serenely in Idle Floating (Front) before drifting again
+        xPct = clamp(flightCurve.x3, 8, 92);
+        liftPx = clamp(flightCurve.y3, 24, maxFlightLift);
         const normX = clamp((xPct - 50) / 28, -0.96, 0.96);
         flightPhase = facing === 'right' ? Math.asin(normX) : Math.PI - Math.asin(normX);
-        cruiseAltitudePx = clamp(liftPx, 42, maxFlightLift - 20);
-        hoverHoldMs = 2200;
+        cruiseAltitudePx = clamp(liftPx, 42, maxFlightLift - 18);
+        hoverHoldMs = 2600;
         flightCurve = null;
         targetXPct = null;
         targetLiftPx = null;
+        forcedFrameIndex = null;
+
+        // If this was a one-shot `float-leap` temporary action, return cleanly to previous persistent state!
+        if (state.currentAnimation === 'float-leap') {
+          if (state.actionQueue.length > 0) {
+            const [nextAction, ...restQueue] = state.actionQueue;
+            const started = startTemporaryOrReactionNow(
+              {
+                ...state,
+                actionQueue: restQueue,
+                xPct,
+                liftPx,
+                facing,
+                flightCurve: null,
+                cruiseAltitudePx,
+                flightPhase,
+                hoverHoldMs,
+                elapsedMs: nextElapsedMs,
+              },
+              nextAction as TemporaryActionName | ReactionAnimationName,
+            );
+            return {
+              ...started,
+              lastVfxEvents: [...events, ...started.lastVfxEvents],
+            };
+          }
+          const prevDef = MASCOT_ANIMATIONS[state.previousPersistent];
+          const stayIdleFront =
+            isFloatAnimation(state.previousPersistent) && Boolean(options.clips['cat-floating']);
+          return {
+            ...state,
+            currentAnimation: state.previousPersistent,
+            pendingPersistent: null,
+            activeTransition: null,
+            transitionQueue: [],
+            activeClipId: stayIdleFront ? 'cat-floating' : prevDef.clipId,
+            statusLabel: stayIdleFront ? 'Idle Floating (Front)' : prevDef.label,
+            frameIndex: 0,
+            frameAccum: 0,
+            stepRepeatCount: 0,
+            stepPlayDir: 1,
+            xPct,
+            facing,
+            targetXPct: null,
+            targetLiftPx: null,
+            liftPx: isFloatAnimation(state.previousPersistent) ? liftPx : 0,
+            vxPx: vxPx * 0.2,
+            vyPx: 0,
+            bankDeg: 0,
+            skewDeg: 0,
+            bodyScaleX: 1,
+            bodyScaleY: 1,
+            elasticTurnMs,
+            elasticTurnDir,
+            yarnCycleCount,
+            yarnHopArc,
+            flightCurve: null,
+            flightPhase,
+            cruiseAltitudePx,
+            hoverHoldMs,
+            vfxCooldownMs,
+            lastVfxEvents: events,
+            elapsedMs: nextElapsedMs,
+          };
+        }
       } else {
-        flightCurve = { ...flightCurve, elapsedMs: nextCurveElapsed };
+        flightCurve = {
+          ...flightCurve,
+          elapsedMs: nextCurveElapsed,
+          launchFired: nextLaunchFired,
+          recoilFired: nextRecoilFired,
+        };
+      }
+    } else if (
+      state.currentAnimation === 'float-front' ||
+      state.currentAnimation === 'float-pointing'
+    ) {
+      // Idle Floating (Front) & Endless Float Pointing: serene dual-harmonic weightless hover + gentle breathing!
+      const isFloatPoint = state.currentAnimation === 'float-pointing';
+      const gentleBob =
+        Math.sin(nextElapsedMs * 0.0022) * (isFloatPoint ? 6 : 8) +
+        Math.sin(nextElapsedMs * 0.0011) * 2.5;
+      const desiredLift = clamp(cruiseAltitudePx + gentleBob, 28, maxFlightLift);
+      const hoverBlend = 1 - Math.exp(-safeDt / 310);
+      liftPx = clamp(liftPx + (desiredLift - liftPx) * hoverBlend, 24, maxFlightLift);
+      vxPx = vxPx * Math.exp(-safeDt / 160);
+      if (Math.abs(vxPx) < 0.8) vxPx = 0;
+      vyPx = (liftPx - prevLift) / Math.max(0.004, dtSec);
+      const breath = Math.sin(nextElapsedMs * 0.0026);
+      bodyScaleX = 1 - 0.02 * breath;
+      bodyScaleY = 1 + 0.022 * breath;
+      if (isFloatPoint) {
+        activeClipId = options.clips['cat-floating-pointing']
+          ? 'cat-floating-pointing'
+          : 'cat-floating';
+        statusLabel = 'Float Pointing Loop';
+      } else {
+        activeClipId = options.clips['cat-floating'] ? 'cat-floating' : 'cat-floating-loop';
+        statusLabel = 'Idle Floating (Front)';
       }
     } else if (hoverHoldMs > 0) {
-      // Serene weightless hover right at the clicked sky destination!
+      // Post-leap serene weightless hover in front-facing idle before resuming Floating Walk!
       hoverHoldMs = Math.max(0, hoverHoldMs - safeDt * speedFactor);
-      const gentleBob = Math.sin(nextElapsedMs * 0.0026) * 9;
+      const gentleBob =
+        Math.sin(nextElapsedMs * 0.0022) * 8 + Math.sin(nextElapsedMs * 0.0011) * 3;
       const desiredLift = clamp(cruiseAltitudePx + gentleBob, 28, maxFlightLift);
-      const hoverBlend = 1 - Math.exp(-safeDt / 260);
+      const hoverBlend = 1 - Math.exp(-safeDt / 310);
       liftPx = clamp(liftPx + (desiredLift - liftPx) * hoverBlend, 24, maxFlightLift);
       vxPx = vxPx * Math.exp(-safeDt / 160);
       vyPx = (liftPx - prevLift) / Math.max(0.004, dtSec);
+      const breath = Math.sin(nextElapsedMs * 0.0026);
+      bodyScaleX = 1 - 0.02 * breath;
+      bodyScaleY = 1 + 0.022 * breath;
+      if (state.currentAnimation === 'float' && options.clips['cat-floating']) {
+        activeClipId = 'cat-floating';
+        statusLabel = 'Idle Floating (Front)';
+      }
     } else {
-      // Serene, dreamy zero-gravity sky glide (smooth slow wave, zero erratic whipping!)
-      flightPhase += dtSec * 0.38 * speedFactor;
+      // Floating Walk: calm, silky side-to-side aerial ribbon glide with smooth unhurried 4-limb paddling!
+      flightPhase += dtSec * 0.28 * speedFactor;
       const desiredX = 50 + Math.sin(flightPhase) * 28;
       const waveY =
-        Math.sin(flightPhase * 2) * 18 +
-        Math.cos(flightPhase * 1.15) * 9;
+        Math.sin(flightPhase * 2) * 14 +
+        Math.cos(flightPhase * 1.1) * 7;
       const desiredLift = clamp(cruiseAltitudePx + waveY, 30, maxFlightLift);
 
-      // Critically-damped silky levitation onto the gentle ribbon
-      const glideBlend = 1 - Math.exp(-safeDt / 320);
+      // Extra-smooth critically-damped levitation onto the gentle ribbon
+      const glideBlend = 1 - Math.exp(-safeDt / 380);
       xPct = clamp(xPct + (desiredX - xPct) * glideBlend, 8, 92);
       liftPx = clamp(liftPx + (desiredLift - liftPx) * glideBlend, 24, maxFlightLift);
 
       const instVx = (((xPct - prevX) / 100) * stageWidth) / Math.max(0.004, dtSec);
       const instVy = (liftPx - prevLift) / Math.max(0.004, dtSec);
-      const velBlend = 1 - Math.exp(-safeDt / 110);
+      const velBlend = 1 - Math.exp(-safeDt / 150);
       vxPx = vxPx + (instVx - vxPx) * velBlend;
       vyPx = vyPx + (instVy - vyPx) * velBlend;
 
       if (Math.abs(vxPx) > 10) {
-        facing = vxPx >= 0 ? 'right' : 'left';
+        const nextFloatFacing: 'left' | 'right' = vxPx >= 0 ? 'right' : 'left';
+        if (nextFloatFacing !== facing) {
+          elasticTurnMs = 340;
+          elasticTurnDir = nextFloatFacing === 'right' ? 1 : -1;
+        }
+        facing = nextFloatFacing;
+      }
+      const swimBreath = Math.sin(nextElapsedMs * 0.003);
+      bodyScaleX = 1 + 0.022 * swimBreath;
+      bodyScaleY = 1 - 0.018 * swimBreath;
+      skewDeg = clamp((vxPx / 140) * 3.5, -4, 4);
+      if (state.currentAnimation === 'float') {
+        activeClipId = 'cat-floating-loop';
+        statusLabel = 'Floating Walk';
       }
     }
 
-    // Gentle ethereal banking pitch along climb/dive angle (kept calm & magical!)
-    const signedClimbRatio = (facing === 'right' ? -1 : 1) * clamp(vyPx / 165, -1, 1);
-    const targetBankDeg = clamp(signedClimbRatio * 10.5, -11, 11);
-    bankDeg = bankDeg + (targetBankDeg - bankDeg) * (1 - Math.exp(-safeDt / 140));
+    // Apply elastic C-curve turn recoil during airborne direction changes
+    if (elasticTurnMs > 0 && !flightCurve) {
+      const t = 1 - elasticTurnMs / 360;
+      const wave = Math.sin(t * Math.PI * 1.35) * Math.exp(-t * 2.2);
+      skewDeg += elasticTurnDir * wave * 10.5;
+      bodyScaleX += wave * 0.1;
+      bodyScaleY -= wave * 0.06;
+    }
 
-    // Keep our smooth 16-frame Nano Banana Magical Floating Loop across both serene hover & Bezier glides!
-    if (state.currentAnimation === 'float') {
-      activeClipId = 'cat-floating-loop';
+    // Expressive banking during elastic leap, serene calm pitch during float-walk, level during idle-front / float-pointing
+    if (
+      (state.currentAnimation === 'float-front' || state.currentAnimation === 'float-pointing') &&
+      !flightCurve
+    ) {
+      bankDeg = bankDeg * Math.exp(-safeDt / 140);
+      if (Math.abs(bankDeg) < 0.1) bankDeg = 0;
+    } else {
+      const maxBank = flightCurve?.elasticLeap ? 17 : 8.5;
+      const climbDiv = flightCurve?.elasticLeap ? 140 : 180;
+      const signedClimbRatio = (facing === 'right' ? -1 : 1) * clamp(vyPx / climbDiv, -1, 1);
+      const targetBankDeg = clamp(signedClimbRatio * maxBank, -maxBank, maxBank);
+      bankDeg = bankDeg + (targetBankDeg - bankDeg) * (1 - Math.exp(-safeDt / 160));
     }
 
     // Emit clean, well-spaced magical sakuga clouds + celestial stardust along the flight path
@@ -834,10 +1372,13 @@ export function stepMascotController(
         facing,
         vxPx,
         vyPx,
-        // Launch already fires an accent halo + air donut; mid-flight wisps stay airy & uncluttered!
         accent: false,
       });
-      vfxCooldownMs = isSwooping ? 300 : 420;
+      vfxCooldownMs = isSwooping
+        ? 260
+        : state.currentAnimation === 'float-front' || state.currentAnimation === 'float-pointing'
+          ? 580
+          : 420;
     }
   } else {
     // Grounded / Jump / Transition horizontal movement with C1-continuous ease-in/ease-out velocity!
@@ -850,6 +1391,7 @@ export function stepMascotController(
 
     // Smooth physiological velocity envelopes for every transition so there is ZERO sudden stop!
     let targetAbsSpeedPx = currentDef.moveSpeedPx;
+    let signedPivotOverride: number | null = null;
     if (state.activeTransition) {
       const cid = state.activeTransition.clipId;
       switch (cid) {
@@ -879,8 +1421,17 @@ export function stepMascotController(
           break;
         }
         case 'cat-landing': {
-          const absorb = 1 - smoothstep01(progress01 / 0.48);
-          targetAbsSpeedPx = 190 * absorb * absorb;
+          // Matches airborne exit speed (215 px/s) -> cushions smoothly to 0 over first 52% of landing!
+          const absorb = 1 - smoothstep01(progress01 / 0.52);
+          targetAbsSpeedPx = 215 * absorb * absorb;
+          break;
+        }
+        case 'cat-landing-to-walking': {
+          targetAbsSpeedPx = 215 - (215 - 98) * smoothstep01(progress01 / 0.65);
+          break;
+        }
+        case 'cat-landing-to-running': {
+          targetAbsSpeedPx = 215 + (245 - 215) * smoothstep01(progress01 / 0.65);
           break;
         }
         case 'cat-idle-to-stealth':
@@ -893,27 +1444,88 @@ export function stepMascotController(
         }
         case 'cat-idle-to-jumping':
           targetAbsSpeedPx =
-            progress01 < 0.55 ? 0 : 325 * smoothstep01((progress01 - 0.55) / 0.45);
+            progress01 < 0.52 ? 0 : 305 * smoothstep01((progress01 - 0.52) / 0.48);
           break;
         case 'cat-running-to-jumping':
-          targetAbsSpeedPx = 245 + 80 * smoothstep01(progress01 / 0.75);
+          targetAbsSpeedPx = 245 + 60 * smoothstep01(progress01 / 0.8);
           break;
         case 'cat-jumping-cycle':
-          targetAbsSpeedPx = 325 * (1 - 0.28 * smoothstep01(progress01));
+          // Starts at exact 305 (matching takeoff!) and glides smoothly to 215 (matching landing!)
+          targetAbsSpeedPx = 305 - 90 * smoothstep01(progress01);
           break;
         case 'cat-floating-to-running':
           targetAbsSpeedPx = 245 * smoothstep01(progress01 / 0.65);
           break;
         case 'cat-walk-pivot': {
-          // Smoothly slow into the 180-degree walk pivot over first 48%, then plant cleanly during turn
-          const brake = 1 - smoothstep01(progress01 / 0.48);
-          targetAbsSpeedPx = 82 * brake * brake;
+          // Stretchy 20f C-curve walk pivot with dynamic elastic C-stretch deformation!
+          const pivotDir = facing === 'right' ? 1 : -1;
+          if (progress01 < 0.44) {
+            const u = progress01 / 0.44;
+            const brake = 1 - smoothstep01(u);
+            signedPivotOverride = 92 * Math.pow(brake, 1.5);
+            const bend = Math.sin(u * Math.PI);
+            skewDeg = pivotDir * 9.5 * bend;
+            bodyScaleX = 1 + 0.08 * bend - 0.1 * Math.pow(u, 2);
+            bodyScaleY = 1 + 0.06 * Math.pow(u, 1.5);
+            bankDeg = -pivotDir * 3.5 * bend;
+          } else if (progress01 < 0.56) {
+            const u = (progress01 - 0.44) / 0.12;
+            signedPivotOverride = 0;
+            const whip = Math.cos(u * Math.PI);
+            skewDeg = pivotDir * 11 * whip;
+            bodyScaleX = 0.89 + 0.24 * Math.sin(u * Math.PI);
+            bodyScaleY = 1.07 - 0.12 * Math.sin(u * Math.PI);
+            bankDeg = -pivotDir * 4.5 * whip;
+          } else {
+            const u = (progress01 - 0.56) / 0.44;
+            const exitRamp = smoothstep01(u);
+            signedPivotOverride = -86 * exitRamp;
+            const recoil = Math.sin(u * Math.PI) * (1 - u * 0.45);
+            skewDeg = -pivotDir * 8.5 * recoil;
+            bodyScaleX = 1 + 0.11 * recoil;
+            bodyScaleY = 1 - 0.06 * recoil;
+            bankDeg = pivotDir * 2.8 * recoil;
+          }
           break;
         }
         case 'cat-run-pivot': {
-          // Crisp braking skid into the 180-degree run turnaround over first 52%, then ready to spring out!
-          const brake = 1 - smoothstep01(progress01 / 0.52);
-          targetAbsSpeedPx = 195 * brake * brake;
+          // Stretchy 20f C-curve run skid-pivot with dramatic elastic whip & C-arc stretch!
+          const pivotDir = facing === 'right' ? 1 : -1;
+          if (progress01 < 0.44) {
+            const u = progress01 / 0.44;
+            const brake = 1 - smoothstep01(u);
+            signedPivotOverride = 215 * Math.pow(brake, 1.45);
+            const bend = Math.sin(u * Math.PI);
+            skewDeg = pivotDir * 14 * bend;
+            bodyScaleX = 1 + 0.1 * bend - 0.14 * Math.pow(u, 2);
+            bodyScaleY = 1 + 0.08 * Math.pow(u, 1.4);
+            bankDeg = -pivotDir * 5.5 * bend;
+          } else if (progress01 < 0.56) {
+            const u = (progress01 - 0.44) / 0.12;
+            signedPivotOverride = 0;
+            const whip = Math.cos(u * Math.PI);
+            skewDeg = pivotDir * 15.5 * whip;
+            bodyScaleX = 0.86 + 0.3 * Math.sin(u * Math.PI);
+            bodyScaleY = 1.1 - 0.15 * Math.sin(u * Math.PI);
+            bankDeg = -pivotDir * 6.5 * whip;
+          } else {
+            const u = (progress01 - 0.56) / 0.44;
+            const exitRamp = smoothstep01(u);
+            signedPivotOverride = -195 * exitRamp;
+            const recoil = Math.sin(u * Math.PI) * (1 - u * 0.4);
+            skewDeg = -pivotDir * 12.5 * recoil;
+            bodyScaleX = 1 + 0.15 * recoil;
+            bodyScaleY = 1 - 0.08 * recoil;
+            bankDeg = pivotDir * 4.2 * recoil;
+          }
+          break;
+        }
+        case 'cat-stretching': {
+          // Subtle luxurious extra elongation during Big Stretch while anchored cleanly on floor!
+          const stretchBell = Math.sin(progress01 * Math.PI);
+          bodyScaleX = 1 + 0.048 * stretchBell;
+          bodyScaleY = 1 - 0.02 * stretchBell;
+          targetAbsSpeedPx = 0;
           break;
         }
         case 'cat-pouncing':
@@ -925,19 +1537,55 @@ export function stepMascotController(
                 ? state.activeTransition.moveSpeedPx * Math.sin(((progress01 - 0.22) / 0.48) * Math.PI)
                 : 0;
           break;
+        case 'cat-float-walk-to-front': {
+          // Gentle airborne turn deceleration into Front Idle (or smooth launch acceleration in reverse)
+          const turnProg = state.activeTransition.reverse ? 1 - progress01 : progress01;
+          targetAbsSpeedPx = state.activeTransition.reverse
+            ? 24 * smoothstep01(turnProg)
+            : 24 * (1 - smoothstep01(turnProg));
+          break;
+        }
         default:
           targetAbsSpeedPx = state.activeTransition.moveSpeedPx;
           break;
       }
+    } else if (state.currentAnimation === 'walk') {
+      // Plush procedural 4-beat stride buoyancy & subtle forward momentum lean for silky walking!
+      const stridePhase = ((state.frameIndex + state.frameAccum) / Math.max(1, frameCount)) * Math.PI * 4;
+      const walkDir = facing === 'right' ? 1 : -1;
+      bodyScaleY = 1 + 0.022 * Math.sin(stridePhase);
+      bodyScaleX = 1 - 0.014 * Math.sin(stridePhase);
+      skewDeg = walkDir * 1.4 * Math.cos(stridePhase);
+    } else if (state.currentAnimation === 'walk-small') {
+      // Adorable gentle front-facing little footsteps buoyancy matching Front Idle!
+      const stepPhase = ((state.frameIndex + state.frameAccum) / Math.max(1, frameCount)) * Math.PI * 2;
+      bodyScaleY = 1 + 0.016 * Math.abs(Math.sin(stepPhase));
+      bodyScaleX = 1 - 0.009 * Math.abs(Math.sin(stepPhase));
+    }
+
+    // Apply responsive elastic C-curve recoil when rapidly reversing direction in non-pivot states
+    if (
+      elasticTurnMs > 0 &&
+      state.activeTransition?.clipId !== 'cat-walk-pivot' &&
+      state.activeTransition?.clipId !== 'cat-run-pivot'
+    ) {
+      const t = 1 - elasticTurnMs / 300;
+      const wave = Math.sin(t * Math.PI * 1.4) * Math.exp(-t * 2.5);
+      skewDeg += elasticTurnDir * wave * 9.5;
+      bodyScaleX += wave * 0.09;
+      bodyScaleY -= wave * 0.055;
     }
 
     const dir = facing === 'right' ? 1 : -1;
     const speedFactor = clamp(state.speed, 0.25, 4);
-    const desiredVxPx = dir * targetAbsSpeedPx * speedFactor;
+    const desiredVxPx =
+      signedPivotOverride !== null
+        ? dir * signedPivotOverride * speedFactor
+        : dir * targetAbsSpeedPx * speedFactor;
 
     // Critically-damped velocity smoothing prevents ANY instantaneous velocity snap/jolt!
-    const isPlanted = targetAbsSpeedPx <= 0.5;
-    const tauMs = isPlanted ? 48 : state.activeTransition ? 62 : 78;
+    const isPlanted = signedPivotOverride !== null ? Math.abs(signedPivotOverride) <= 0.5 : targetAbsSpeedPx <= 0.5;
+    const tauMs = isPlanted ? 48 : state.activeTransition ? 58 : 78;
     const velAlpha = 1 - Math.exp(-safeDt / tauMs);
     vxPx = state.vxPx + (desiredVxPx - state.vxPx) * velAlpha;
     if (isPlanted && Math.abs(vxPx) < 1.8) {
@@ -951,6 +1599,7 @@ export function stepMascotController(
       targetXPct !== null &&
       !state.activeTransition &&
       (state.currentAnimation === 'walk' ||
+        state.currentAnimation === 'walk-small' ||
         state.currentAnimation === 'run' ||
         state.currentAnimation === 'stealth')
     ) {
@@ -961,8 +1610,10 @@ export function stepMascotController(
           ? 82 * speedFactor
           : state.currentAnimation === 'walk'
             ? 32 * speedFactor
-            : 20 * speedFactor;
-      const brakeLeadPct = clamp((brakeLeadPx / stageWidth) * 100, 2.4, 13.5);
+            : state.currentAnimation === 'walk-small'
+              ? 14 * speedFactor
+              : 20 * speedFactor;
+      const brakeLeadPct = clamp((brakeLeadPx / stageWidth) * 100, 1.4, 13.5);
       if (Math.abs(dx) <= brakeLeadPct) {
         const arrived = controllerSetAnimation(
           {
@@ -1106,10 +1757,74 @@ export function stepMascotController(
 
   // Case A: Active one-shot step (either a transition step OR a temporary/reaction clip chain)
   if (state.activeTransition) {
-    const prevIdx = state.frameIndex;
-    const nextIdx = prevIdx + wholeSteps;
+    const isReverseStep = Boolean(state.activeTransition.reverse);
+    const prevIdx = clamp(state.frameIndex, 0, frameCount - 1);
+    const repeat = state.activeTransition.repeatSection;
+    let nextIdx = prevIdx;
+    let nextRepeatCount = state.stepRepeatCount;
+    let nextPlayDir: 1 | -1 = state.stepPlayDir;
 
-    // Trigger mid-clip impacts (pounce strike, startled touchdown, hop bounces)
+    if (isReverseStep) {
+      nextIdx = prevIdx - wholeSteps;
+    } else if (repeat && frameCount >= 4 && wholeSteps > 0) {
+      const loopStartIdx = clamp(Math.floor(repeat.startFrac * (frameCount - 1)), 0, frameCount - 2);
+      const loopEndIdx = clamp(
+        Math.floor(repeat.endFrac * (frameCount - 1)),
+        loopStartIdx + 1,
+        frameCount - 1,
+      );
+      for (let s = 0; s < wholeSteps; s++) {
+        nextIdx += nextPlayDir;
+        if (repeat.pingPong) {
+          if (nextPlayDir === 1 && nextIdx >= loopEndIdx && nextRepeatCount < repeat.count) {
+            nextIdx = loopEndIdx;
+            nextPlayDir = -1;
+          } else if (nextPlayDir === -1 && nextIdx <= loopStartIdx) {
+            nextIdx = loopStartIdx;
+            nextPlayDir = 1;
+            nextRepeatCount++;
+          }
+        } else {
+          if (nextIdx > loopEndIdx && nextRepeatCount < repeat.count) {
+            nextIdx = loopStartIdx;
+            nextRepeatCount++;
+            // In play-yarn one-shot action, launch the yarn ball over to the other side on the 2nd beat!
+            if (
+              state.activeTransition.clipId === 'cat-playing-yarn-ball' &&
+              nextRepeatCount === 1 &&
+              !yarnHopArc
+            ) {
+              yarnHopArc = buildYarnHopArc(xPct, facing);
+              events.push({
+                type: 'yarn-hop',
+                xPct: yarnHopArc.fromXPct,
+                targetXPct: yarnHopArc.toXPct,
+                liftPx: 0,
+                facing,
+              });
+            }
+          }
+        }
+      }
+    } else {
+      nextIdx = prevIdx + wholeSteps;
+    }
+
+    // Trigger mid-clip impacts (C-curve pivot whip, pounce strike, startled touchdown, hop bounces)
+    if (
+      (state.activeTransition.clipId === 'cat-walk-pivot' ||
+        state.activeTransition.clipId === 'cat-run-pivot') &&
+      prevIdx < Math.floor(frameCount * 0.44) &&
+      nextIdx >= Math.floor(frameCount * 0.44)
+    ) {
+      events.push({
+        type: 'pivot-curve',
+        xPct,
+        liftPx: 0,
+        facing,
+        intensity: state.activeTransition.clipId === 'cat-run-pivot' ? 1.15 : 0.7,
+      });
+    }
     if (
       (state.activeTransition.clipId === 'cat-pouncing' ||
         state.activeTransition.clipId === 'cat-stealth-to-pouncing') &&
@@ -1120,6 +1835,7 @@ export function stepMascotController(
     }
     if (
       state.activeTransition.clipId === 'cat-idle-to-startled-jump' &&
+      !isFloatAnimation(state.previousPersistent) &&
       prevIdx < Math.floor(frameCount * 0.72) &&
       nextIdx >= Math.floor(frameCount * 0.72)
     ) {
@@ -1140,26 +1856,87 @@ export function stepMascotController(
       events.push({ type: 'yarn-glint', xPct, liftPx: 0, facing });
     }
 
-    if (nextIdx >= frameCount) {
+    if (isReverseStep ? nextIdx < 0 : nextIdx >= frameCount) {
       const flippedFromStep = Boolean(state.activeTransition.flipsOnComplete);
       const postStepFacing = flippedFromStep
         ? facing === 'right'
           ? 'left'
           : 'right'
         : facing;
+      // Preserve smooth bidirectional exit momentum out of the 20f C-curve pivot!
       const postStepVx = flippedFromStep
-        ? (postStepFacing === 'right' ? 1 : -1) *
-          (state.pendingPersistent === 'run' ? 115 : 46)
+        ? Math.abs(vxPx) > 25 && Math.sign(vxPx) === (postStepFacing === 'right' ? 1 : -1)
+          ? vxPx
+          : (postStepFacing === 'right' ? 1 : -1) *
+            (state.pendingPersistent === 'run' ? 185 : 82)
         : vxPx;
 
       // Advance to next queued transition step if any
       if (state.transitionQueue.length > 0) {
         const [nextStep, ...restSteps] = state.transitionQueue;
+
+        // If transitioning from grounded ascent into a `float-leap` action, launch the elastic Bezier leap!
+        if (
+          state.currentAnimation === 'float-leap' &&
+          nextStep.clipId === 'cat-floating-and-curve'
+        ) {
+          const curve = buildAutoLeapCurve(
+            { ...state, xPct, liftPx: Math.max(54, cruiseAltitudePx), facing: postStepFacing },
+            maxFlightLift,
+          );
+          const leapFacing: 'left' | 'right' = curve.x3 >= curve.x0 ? 'right' : 'left';
+          return {
+            ...state,
+            activeTransition: null,
+            transitionQueue: [],
+            activeClipId: 'cat-floating-and-curve',
+            statusLabel: 'Floating Leap',
+            frameIndex: 0,
+            frameAccum: 0,
+            stepRepeatCount: 0,
+            stepPlayDir: 1,
+            xPct,
+            facing: leapFacing,
+            liftPx: Math.max(54, cruiseAltitudePx),
+            skewDeg: 0,
+            bodyScaleX: 1,
+            bodyScaleY: 1,
+            elasticTurnMs,
+            elasticTurnDir,
+            yarnCycleCount,
+            yarnHopArc: null,
+            flightCurve: curve,
+            cruiseAltitudePx: curve.y3,
+            hoverHoldMs: 0,
+            lastVfxEvents: [
+              ...events,
+              {
+                type: 'float-wisp',
+                xPct,
+                liftPx: Math.max(54, cruiseAltitudePx),
+                facing: leapFacing,
+                vxPx: (curve.x3 - curve.x0) * 6,
+                vyPx: curve.y3 - curve.y0,
+                accent: true,
+              },
+            ],
+            elapsedMs: nextElapsedMs,
+          };
+        }
+
         if (nextStep.isJumpArc === 'airborne') {
           events.push({ type: 'jump-takeoff', xPct, liftPx: 12, facing: postStepFacing });
         } else if (nextStep.isJumpArc === 'landing') {
           events.push({ type: 'land-impact', xPct, liftPx: 0, facing: postStepFacing, intensity: 1.15 });
         }
+
+        const nextStepFrameCount = Math.max(
+          1,
+          options.clips[nextStep.clipId]?.frames.length ?? frameCount,
+        );
+        const nextStepStartFrame = nextStep.reverse
+          ? Math.min(nextStepFrameCount - 1, nextStep.startFrameIndex ?? nextStepFrameCount - 1)
+          : (nextStep.startFrameIndex ?? 0);
 
         return {
           ...state,
@@ -1167,8 +1944,10 @@ export function stepMascotController(
           transitionQueue: restSteps,
           activeClipId: nextStep.clipId,
           statusLabel: nextStep.label,
-          frameIndex: 0,
+          frameIndex: nextStepStartFrame,
           frameAccum: 0,
+          stepRepeatCount: 0,
+          stepPlayDir: 1,
           xPct,
           facing: postStepFacing,
           targetXPct,
@@ -1176,14 +1955,23 @@ export function stepMascotController(
           liftPx: computeStepLiftPx(
             nextStep,
             state.currentAnimation,
-            0,
-            frameCount,
+            state.previousPersistent,
+            nextStepStartFrame,
+            nextStepFrameCount,
             liftPx,
             cruiseAltitudePx,
+            nextElapsedMs,
           ),
           vxPx: postStepVx,
           vyPx,
           bankDeg,
+          skewDeg,
+          bodyScaleX,
+          bodyScaleY,
+          elasticTurnMs,
+          elasticTurnDir,
+          yarnCycleCount,
+          yarnHopArc,
           flightCurve,
           flightPhase,
           cruiseAltitudePx,
@@ -1198,7 +1986,7 @@ export function stepMascotController(
       if (state.pendingPersistent) {
         const targetDef = MASCOT_ANIMATIONS[state.pendingPersistent];
         const enteringFloat = isFloatAnimation(state.pendingPersistent);
-        const startLift = enteringFloat ? Math.max(48, cruiseAltitudePx) : 0;
+        const startLift = enteringFloat ? Math.max(48, liftPx || cruiseAltitudePx) : 0;
 
         // If descending from float to ground, fire a soft landing dust cloud!
         if (
@@ -1209,7 +1997,7 @@ export function stepMascotController(
           events.push({ type: 'land-impact', xPct, liftPx: 0, facing: postStepFacing, intensity: 0.72 });
         }
 
-        // If user clicked a sky point while entering float, start the Bezier swoop right after ascent!
+        // If user clicked a sky point while entering float, start the elastic Bezier leap right after ascent!
         const postAscentCurve =
           enteringFloat && targetXPct !== null
             ? buildFlightBezierCurve(
@@ -1218,6 +2006,7 @@ export function stepMascotController(
                 targetXPct,
                 targetLiftPx ?? cruiseAltitudePx,
                 maxFlightLift,
+                true,
               )
             : null;
 
@@ -1233,10 +2022,12 @@ export function stepMascotController(
           pendingPersistent: null,
           activeTransition: null,
           transitionQueue: [],
-          activeClipId: targetDef.clipId,
-          statusLabel: targetDef.label,
+          activeClipId: postAscentCurve ? 'cat-floating-and-curve' : targetDef.clipId,
+          statusLabel: postAscentCurve ? 'Floating Leap' : targetDef.label,
           frameIndex: 0,
           frameAccum: 0,
+          stepRepeatCount: 0,
+          stepPlayDir: 1,
           xPct,
           facing: postStepFacing,
           targetXPct,
@@ -1245,6 +2036,13 @@ export function stepMascotController(
           vxPx: postStepVx,
           vyPx,
           bankDeg: 0,
+          skewDeg: 0,
+          bodyScaleX: 1,
+          bodyScaleY: 1,
+          elasticTurnMs: flippedFromStep ? 160 : 0,
+          elasticTurnDir: postStepFacing === 'right' ? 1 : -1,
+          yarnCycleCount: 0,
+          yarnHopArc: null,
           flightCurve: postAscentCurve,
           flightPhase: enteringFloat ? alignedPhase : flightPhase,
           cruiseAltitudePx,
@@ -1272,6 +2070,7 @@ export function stepMascotController(
             transitionQueue: [],
             actionQueue: restQueue,
             xPct,
+            liftPx,
             facing: finalFacing,
             targetXPct,
             targetLiftPx,
@@ -1285,8 +2084,9 @@ export function stepMascotController(
         };
       }
 
-      // Automatically return to the previous persistent animation
+      // Automatically return to the previous persistent animation (preserving altitude if floating!)
       const prevDef = MASCOT_ANIMATIONS[state.previousPersistent];
+      const returnAirborne = isFloatAnimation(state.previousPersistent);
       return {
         ...state,
         currentAnimation: state.previousPersistent,
@@ -1297,14 +2097,23 @@ export function stepMascotController(
         statusLabel: prevDef.label,
         frameIndex: 0,
         frameAccum: 0,
+        stepRepeatCount: 0,
+        stepPlayDir: 1,
         xPct,
         facing: finalFacing,
         targetXPct,
         targetLiftPx,
-        liftPx: prevDef.hoverLiftPx ?? 0,
+        liftPx: returnAirborne ? Math.max(42, liftPx || (prevDef.hoverLiftPx ?? 74)) : 0,
         vxPx: flippedFromStep || currentDef.flipsOnComplete ? postStepVx : vxPx,
         vyPx,
         bankDeg: 0,
+        skewDeg: 0,
+        bodyScaleX: 1,
+        bodyScaleY: 1,
+        elasticTurnMs: flippedFromStep || currentDef.flipsOnComplete ? 160 : 0,
+        elasticTurnDir: finalFacing === 'right' ? 1 : -1,
+        yarnCycleCount: 0,
+        yarnHopArc: null,
         flightCurve: null,
         flightPhase,
         cruiseAltitudePx,
@@ -1319,6 +2128,8 @@ export function stepMascotController(
       ...state,
       frameIndex: nextIdx,
       frameAccum: nextAccum,
+      stepRepeatCount: nextRepeatCount,
+      stepPlayDir: nextPlayDir,
       xPct,
       facing,
       targetXPct,
@@ -1326,14 +2137,23 @@ export function stepMascotController(
       liftPx: computeStepLiftPx(
         state.activeTransition,
         state.currentAnimation,
+        state.previousPersistent,
         nextIdx + nextAccum,
         frameCount,
         liftPx,
         cruiseAltitudePx,
+        nextElapsedMs,
       ),
       vxPx,
       vyPx,
       bankDeg,
+      skewDeg,
+      bodyScaleX,
+      bodyScaleY,
+      elasticTurnMs,
+      elasticTurnDir,
+      yarnCycleCount,
+      yarnHopArc,
       flightCurve,
       flightPhase,
       cruiseAltitudePx,
@@ -1344,14 +2164,15 @@ export function stepMascotController(
     };
   }
 
-  // Case B: Persistent looping animation
-  if (state.actionQueue.length > 0) {
+  // Case B: Persistent looping animation (or elastic flightCurve leap)
+  if (state.actionQueue.length > 0 && !flightCurve) {
     const [nextAction, ...restQueue] = state.actionQueue;
     return startTemporaryOrReactionNow(
       {
         ...state,
         actionQueue: restQueue,
         xPct,
+        liftPx,
         facing,
         targetXPct,
         targetLiftPx,
@@ -1363,18 +2184,45 @@ export function stepMascotController(
 
   const targetClip = options.clips[activeClipId] ?? activeClip;
   const targetFrameCount = Math.max(1, targetClip?.frames.length ?? frameCount);
-  const [loopStart, loopEnd] = targetClip?.loopRange ?? [0, targetFrameCount - 1];
-  const clampedStart = clamp(loopStart, 0, targetFrameCount - 1);
-  const clampedEnd = clamp(loopEnd, clampedStart, targetFrameCount - 1);
-  const loopLen = Math.max(1, clampedEnd - clampedStart + 1);
-  const offset = Math.max(0, (state.frameIndex % targetFrameCount) - clampedStart);
-  const nextIdx = clampedStart + ((offset + wholeSteps) % loopLen);
+  let nextIdx: number;
+  if (forcedFrameIndex !== null) {
+    nextIdx = clamp(forcedFrameIndex, 0, targetFrameCount - 1);
+  } else {
+    const [loopStart, loopEnd] = targetClip?.loopRange ?? [0, targetFrameCount - 1];
+    const clampedStart = clamp(loopStart, 0, targetFrameCount - 1);
+    const clampedEnd = clamp(loopEnd, clampedStart, targetFrameCount - 1);
+    const loopLen = Math.max(1, clampedEnd - clampedStart + 1);
+    const offset = Math.max(0, (state.frameIndex % targetFrameCount) - clampedStart);
+    nextIdx = clampedStart + ((offset + wholeSteps) % loopLen);
+
+    // In persistent Yarn Ball mode, periodically bounce the yarn ball over to the other side!
+    if (
+      state.currentAnimation === 'yarn-ball' &&
+      wholeSteps > 0 &&
+      offset + wholeSteps >= loopLen
+    ) {
+      yarnCycleCount += 1;
+      if (yarnCycleCount % 2 === 0 && !yarnHopArc) {
+        yarnHopArc = buildYarnHopArc(xPct, facing);
+        events.push({
+          type: 'yarn-hop',
+          xPct: yarnHopArc.fromXPct,
+          targetXPct: yarnHopArc.toXPct,
+          liftPx: 0,
+          facing,
+        });
+      }
+    }
+  }
 
   return {
     ...state,
     activeClipId,
+    statusLabel,
     frameIndex: nextIdx,
-    frameAccum: nextAccum,
+    frameAccum: forcedFrameIndex !== null ? 0 : nextAccum,
+    stepRepeatCount: 0,
+    stepPlayDir: 1,
     xPct,
     facing,
     targetXPct,
@@ -1383,6 +2231,13 @@ export function stepMascotController(
     vxPx,
     vyPx,
     bankDeg,
+    skewDeg,
+    bodyScaleX,
+    bodyScaleY,
+    elasticTurnMs,
+    elasticTurnDir,
+    yarnCycleCount,
+    yarnHopArc,
     flightCurve,
     flightPhase,
     cruiseAltitudePx,
@@ -1392,3 +2247,64 @@ export function stepMascotController(
     elapsedMs: nextElapsedMs,
   };
 }
+
+export type MascotClickResponse =
+  | { kind: 'action'; action: TemporaryActionName | ReactionAnimationName }
+  | { kind: 'fly-away'; targetXPct: number; targetLiftPx: number };
+
+const FLOATING_CLICK_CYCLE: ReadonlyArray<'float-twirl' | 'fly-away' | 'float-front-play' | 'float-front-stretch' | 'float-stretch'> = [
+  'float-twirl',
+  'fly-away',
+  'float-front-play',
+  'float-front-stretch',
+  'fly-away',
+  'float-stretch',
+];
+
+const GROUNDED_CLICK_CYCLE: ReadonlyArray<TemporaryActionName | ReactionAnimationName> = [
+  'purr',
+  'belly-rub',
+  'curious',
+  'bat-sway',
+  'roll-over',
+  'hop',
+  'startled-jump',
+  'sneeze-shake',
+];
+
+/**
+ * Context-aware click response picker:
+ * - When floating (airborne), clicking the cat triggers ONLY zero-gravity floating reactions
+ *   (Float Twirl, Float Play, Float Stretch) OR playfully darting/running away across the sky!
+ * - When grounded, clicking the cat triggers playful grounded reactions (Purr, Belly Rub,
+ *   Curious, Bat Swat, Roll Over, Hop, Startled, Sneeze; or a relieving Stretch when waking from sleep).
+ */
+export function pickMascotClickResponse(
+  state: Pick<MascotControllerState, 'currentAnimation' | 'pendingPersistent' | 'previousPersistent' | 'liftPx' | 'xPct'>,
+  clickIndex: number,
+): MascotClickResponse {
+  const isAirborne =
+    isFloatAnimation(state.currentAnimation) ||
+    (state.pendingPersistent !== null && isFloatAnimation(state.pendingPersistent)) ||
+    state.liftPx > 18;
+
+  if (isAirborne) {
+    const pick = FLOATING_CLICK_CYCLE[Math.abs(clickIndex) % FLOATING_CLICK_CYCLE.length];
+    if (pick === 'fly-away') {
+      // Playfully dart away across the sky to the opposite side of the stage!
+      const goRight = state.xPct < 50;
+      const targetXPct = goRight ? 78 + (clickIndex % 2) * 8 : 16 + (clickIndex % 2) * 8;
+      const targetLiftPx = 76 + ((clickIndex * 19) % 34);
+      return { kind: 'fly-away', targetXPct, targetLiftPx };
+    }
+    return { kind: 'action', action: pick };
+  }
+
+  if (state.currentAnimation === 'sleep') {
+    return { kind: 'action', action: 'stretch' };
+  }
+
+  const groundedPick = GROUNDED_CLICK_CYCLE[Math.abs(clickIndex) % GROUNDED_CLICK_CYCLE.length];
+  return { kind: 'action', action: groundedPick };
+}
+

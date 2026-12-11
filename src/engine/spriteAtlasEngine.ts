@@ -96,6 +96,8 @@ export interface AtlasCompileOptions {
   paddingPx?: number;
   /** Whether to bake the ground shadow into the atlas (false on live stage so shadow stays grounded during jumps/flight) */
   includeShadow?: boolean;
+  /** Whether to include baked prop layers (e.g. floor yarn ball); defaults to true */
+  includeProp?: boolean;
   /** Optional custom coat hex */
   coatColor?: string | null;
   /** Explicit palette override */
@@ -227,6 +229,7 @@ export function buildAtlasCacheKey(
   palette: BakedClipPalette,
   dpr: number,
   includeShadow: boolean,
+  includeProp = true,
 ): string {
   const frameSig = `${clip.frames.length}:${clip.frames[0]?.n ?? 0}:${clip.frames[clip.frames.length - 1]?.n ?? 0}`;
   return [
@@ -236,7 +239,7 @@ export function buildAtlasCacheKey(
     palette.coat,
     palette.belly,
     palette.ear,
-    palette.prop ?? '',
+    includeProp ? (palette.prop ?? '') : 'noprop',
     includeShadow ? palette.shadow : 'nosh',
     dpr.toFixed(2),
   ].join('|');
@@ -247,6 +250,7 @@ function drawBakedFrameLayers(
   frame: BakedVectorFrame,
   palette: BakedClipPalette,
   includeShadow: boolean,
+  includeProp = true,
 ): void {
   if (includeShadow && frame.sh) {
     ctx.save();
@@ -274,9 +278,37 @@ function drawBakedFrameLayers(
     ctx.fillStyle = palette.ear;
     ctx.fill(new Path2D(frame.ear), 'evenodd');
   }
-  if (frame.prop) {
+  if (includeProp && frame.prop) {
     ctx.fillStyle = palette.prop || '#C8704B';
     ctx.fill(new Path2D(frame.prop), 'evenodd');
+  } else if (!includeProp && frame.prop) {
+    // Punch out both the baked prop fill and its surrounding dark ink outline/trailing tail
+    const propPath = new Path2D(frame.prop);
+    const nums = frame.prop.match(/-?\d+(?:\.\d+)?/g);
+    let pMaxX = -Infinity;
+    let pMinY = Infinity;
+    if (nums) {
+      for (let i = 0; i + 1 < nums.length; i += 2) {
+        const x = Number(nums[i]);
+        const y = Number(nums[i + 1]);
+        if (x > pMaxX) pMaxX = x;
+        if (y < pMinY) pMinY = y;
+      }
+    }
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.fillStyle = '#000000';
+    ctx.fill(propPath, 'evenodd');
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 3.6;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.stroke(propPath);
+    // Also remove any trailing yarn strand extending right of the yarn ball near floor level
+    if (Number.isFinite(pMaxX) && Number.isFinite(pMinY)) {
+      ctx.fillRect(pMaxX - 3, Math.max(96, pMinY - 3), 26, 48);
+    }
+    ctx.restore();
   }
 }
 
@@ -292,6 +324,7 @@ export function compileClipToSpriteAtlas(
     typeof window !== 'undefined' ? Math.min(1.5, window.devicePixelRatio || 1.5) : 1.5;
   const dpr = Math.max(1, Math.min(2.5, options?.dpr ?? defaultDpr));
   const includeShadow = Boolean(options?.includeShadow);
+  const includeProp = options?.includeProp ?? true;
   const palette = resolveAtlasPalette(clip.palette, options?.coatColor, options?.paletteOverride);
   const layout = computeSpriteAtlasLayout(clip, {
     logicalCellWidth: options?.logicalCellWidth ?? 184,
@@ -319,13 +352,13 @@ export function compileClipToSpriteAtlas(
       ctx.clip();
       ctx.translate(rect.x, rect.y);
       ctx.scale(layout.scaleX, layout.scaleY);
-      drawBakedFrameLayers(ctx, fr, palette, includeShadow);
+      drawBakedFrameLayers(ctx, fr, palette, includeShadow, includeProp);
       ctx.restore();
     }
   }
 
   return {
-    key: buildAtlasCacheKey(clip, palette, dpr, includeShadow),
+    key: buildAtlasCacheKey(clip, palette, dpr, includeShadow, includeProp),
     clipId: clip.id,
     canvas,
     layout,
@@ -420,8 +453,9 @@ export class VectorSpriteAtlasCache {
       typeof window !== 'undefined' ? Math.min(1.5, window.devicePixelRatio || 1.5) : 1.5;
     const dpr = Math.max(1, Math.min(2.5, options?.dpr ?? defaultDpr));
     const includeShadow = Boolean(options?.includeShadow);
+    const includeProp = options?.includeProp ?? true;
     const palette = resolveAtlasPalette(clip.palette, options?.coatColor, options?.paletteOverride);
-    const key = buildAtlasCacheKey(clip, palette, dpr, includeShadow);
+    const key = buildAtlasCacheKey(clip, palette, dpr, includeShadow, includeProp);
     return this.cache.has(key);
   }
 
@@ -430,8 +464,9 @@ export class VectorSpriteAtlasCache {
       typeof window !== 'undefined' ? Math.min(1.5, window.devicePixelRatio || 1.5) : 1.5;
     const dpr = Math.max(1, Math.min(2.5, options?.dpr ?? defaultDpr));
     const includeShadow = Boolean(options?.includeShadow);
+    const includeProp = options?.includeProp ?? true;
     const palette = resolveAtlasPalette(clip.palette, options?.coatColor, options?.paletteOverride);
-    const key = buildAtlasCacheKey(clip, palette, dpr, includeShadow);
+    const key = buildAtlasCacheKey(clip, palette, dpr, includeShadow, includeProp);
 
     const existing = this.cache.get(key);
     if (existing) {
@@ -441,7 +476,13 @@ export class VectorSpriteAtlasCache {
       return existing;
     }
 
-    const compiled = compileClipToSpriteAtlas(clip, { ...options, dpr, includeShadow, paletteOverride: palette });
+    const compiled = compileClipToSpriteAtlas(clip, {
+      ...options,
+      dpr,
+      includeShadow,
+      includeProp,
+      paletteOverride: palette,
+    });
     this.cache.set(key, compiled);
 
     if (this.cache.size > this.maxEntries) {

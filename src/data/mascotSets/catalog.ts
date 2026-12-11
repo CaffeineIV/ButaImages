@@ -77,14 +77,18 @@ const CLIP_IMPORTERS: Record<string, () => Promise<{ default: unknown }>> = {
   'cat-jumping-cycle': () => import('./jumping.json'),
   'cat-landing': () => import('./landing.json'),
 
-  // Idle family (9 new)
+  // Idle family (8 clips)
   'cat-idle-standing': () => import('./idleStanding.json'),
+  'cat-idle-pointing': () => import('./idlePointing.json'),
+  'cat-head-tilt-curious': () => import('./headTiltCurious.json'),
+  'cat-happy-purr': () => import('./happyPurr.json'),
   'cat-idle-bat-sway': () => import('./idleBatSway.json'),
   'cat-idle-belly-rub': () => import('./idleBellyRub.json'),
   'cat-idle-sneeze-shake': () => import('./idleSneezeShake.json'),
   'cat-idle-to-startled-jump': () => import('./idleToStartledJump.json'),
 
-  // Walking & Running extras (4 clips including smooth 180-degree turnaround pivots)
+  // Walking & Running extras (5 clips including Small Front Walk & smooth 180-degree turnaround pivots)
+  'cat-walk-front-small': () => import('./walkFrontSmall.json'),
   'cat-walk-pivot': () => import('./walkPivot.json'),
   'cat-run-pivot': () => import('./runPivot.json'),
   'cat-running-to-jumping': () => import('./runningToJumping.json'),
@@ -95,14 +99,19 @@ const CLIP_IMPORTERS: Record<string, () => Promise<{ default: unknown }>> = {
   'cat-landing-to-walking': () => import('./landingToWalking.json'),
   'cat-landing-to-running': () => import('./landingToRunning.json'),
 
-  // Floating family (10 new: 3 idle->float + 7 floating)
+  // Floating family (15 clips including Float Walk -> Front Idle transition)
   'cat-idle-to-floating': () => import('./idleToFloating.json'),
   'cat-idle-to-floating-ascent': () => import('./idleToFloatingAscent.json'),
   'cat-idle-to-floating-stretch': () => import('./idleToFloatingStretch.json'),
   'cat-floating': () => import('./floating.json'),
   'cat-floating-loop': () => import('./floatingLoop.json'),
+  'cat-float-walk-to-front': () => import('./floatWalkToFront.json'),
   'cat-floating-and-curve': () => import('./floatingAndCurve.json'),
   'cat-floating-c-stretch': () => import('./floatingCStretch.json'),
+  'cat-floating-front-stretch': () => import('./floatingFrontStretch.json'),
+  'cat-floating-front-play': () => import('./floatingFrontPlay.json'),
+  'cat-floating-twirl': () => import('./floatingTwirl.json'),
+  'cat-floating-pointing': () => import('./floatingPointing.json'),
   'cat-floating-to-idle': () => import('./floatingToIdle.json'),
   'cat-floating-to-idle-descent': () => import('./floatingToIdleDescent.json'),
   'cat-floating-to-running': () => import('./floatingToRunning.json'),
@@ -118,10 +127,11 @@ const CLIP_IMPORTERS: Record<string, () => Promise<{ default: unknown }>> = {
   'cat-stealth-to-idle': () => import('./stealthToIdle.json'),
   'cat-stealth-to-pouncing': () => import('./stealthToPouncing.json'),
 
-  // Actions family (6 new)
+  // Actions family (7 clips)
   'cat-grooming': () => import('./grooming.json'),
   'cat-hopping': () => import('./hopping.json'),
   'cat-playing-yarn-ball': () => import('./playingWithYarnBall.json'),
+  'cat-cozy-reading': () => import('./cozyReading.json'),
   'cat-pouncing': () => import('./pouncing.json'),
   'cat-rolling-over': () => import('./rollingOver.json'),
   'cat-stretching': () => import('./stretching.json'),
@@ -134,6 +144,7 @@ export const ACTION_CLIP_IDS: Record<
   walk: [
     'cat-idle-to-walking',
     'cat-walking-16f',
+    'cat-walk-front-small',
     'cat-walking-to-idle',
     'cat-running-to-walking',
     'cat-walk-pivot',
@@ -156,9 +167,14 @@ export const ACTION_CLIP_IDS: Record<
   ],
   float: [
     'cat-idle-to-floating',
+    'cat-floating',
     'cat-floating-loop',
+    'cat-float-walk-to-front',
     'cat-floating-and-curve',
     'cat-floating-c-stretch',
+    'cat-floating-front-stretch',
+    'cat-floating-front-play',
+    'cat-floating-pointing',
     'cat-floating-to-idle',
     'cat-floating-to-running',
     'cat-jumping-to-floating',

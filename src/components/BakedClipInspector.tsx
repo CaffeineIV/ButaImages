@@ -18,6 +18,7 @@ import {
 import { computeClipByteSize } from '../data/mascotSets/catalog';
 import { exportClipAsPixiAtlas } from '../engine/spriteAtlasEngine';
 import { BakedCatFrameSvg } from './BakedCatFrameSvg';
+import { getPoseHoldRateMul } from './mascot/MascotController';
 
 const COAT_SWATCHES: Array<{ label: string; hex: string | null; preview: string }> = [
   { label: 'Original', hex: null, preview: '#3B4254' },
@@ -103,12 +104,14 @@ const InspectorPreviewPlayer = memo(function InspectorPreviewPlayer({
 
   useEffect(() => {
     if (!isLooping || !isInViewport || playableIndices.length <= 1) return;
-    const msPerFrame = Math.max(12, Math.round(1000 / Math.max(1, effectiveFps)));
-    const id = window.setInterval(() => {
+    const currentFrameIdx = playableIndices[playSlot % playableIndices.length] ?? 0;
+    const holdMul = getPoseHoldRateMul(clip, currentFrameIdx);
+    const msPerFrame = Math.max(12, Math.round(1000 / Math.max(1, effectiveFps * holdMul)));
+    const id = window.setTimeout(() => {
       setPlaySlot((prev) => (prev + 1) % playableIndices.length);
     }, msPerFrame);
-    return () => window.clearInterval(id);
-  }, [isLooping, isInViewport, playableIndices.length, effectiveFps]);
+    return () => window.clearTimeout(id);
+  }, [isLooping, isInViewport, playableIndices, playSlot, clip, effectiveFps]);
 
   const shownIdx = isLooping
     ? (playableIndices[playSlot % playableIndices.length] ?? 0)

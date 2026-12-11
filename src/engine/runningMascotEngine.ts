@@ -157,9 +157,10 @@ export const DEFAULT_CLIP_TUNING: Readonly<Record<string, ClipPlaybackTuning>> =
     baseFps: 34,
   },
   'cat-idle-to-jumping': {
-    disabledFrames: [2, 3, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 29],
+    // Trim redundant early sit-crouch hold while keeping ALL takeoff push-off frames (23..30) 100% intact!
+    disabledFrames: [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 18, 20, 22],
     speedMultiplier: 1,
-    baseFps: 34,
+    baseFps: 40,
   },
   'cat-walking-to-running': {
     disabledFrames: [...EVEN_INTERIOR_30F],
@@ -182,9 +183,9 @@ export const DEFAULT_CLIP_TUNING: Readonly<Record<string, ClipPlaybackTuning>> =
     baseFps: 32,
   },
   'cat-landing': {
-    disabledFrames: [20, 22, 24, 26, 28],
+    disabledFrames: [22, 24, 26, 28],
     speedMultiplier: 1,
-    baseFps: 34,
+    baseFps: 28,
   },
 };
 

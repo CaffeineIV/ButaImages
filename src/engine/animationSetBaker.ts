@@ -51,6 +51,17 @@ export interface BakedClipSourceInfo {
 
 export type BakedClipRole = 'transition-in' | 'loop' | 'transition-out' | 'standalone';
 
+export interface PoseHoldZone {
+  /** Inclusive 0-based start frame index */
+  startIndex: number;
+  /** Inclusive 0-based end frame index */
+  endIndex: number;
+  /** Playback rate multiplier inside this hold zone (e.g., 0.24 = ~4× slower relieving linger) */
+  rateMul: number;
+  /** Optional human-readable label (e.g., "Front-Bow Relief", "High-Arch Stretch") */
+  label?: string;
+}
+
 export interface BakedAnimationClip {
   id: string;
   setId: string;
@@ -64,6 +75,8 @@ export interface BakedAnimationClip {
   canonicalFacing: 'right' | 'left';
   /** Inclusive 0-based [start, end] sub-range for seamless continuous looping inside the state machine */
   loopRange?: [number, number];
+  /** Optional slow-motion pose-hold zones so relieving poses (e.g. deep cat stretches) linger naturally */
+  poseHolds?: PoseHoldZone[];
   /** Horizontal floor locomotion speed in px/sec when moving across the webpage */
   moveSpeedPx: number;
   palette: BakedClipPalette;
