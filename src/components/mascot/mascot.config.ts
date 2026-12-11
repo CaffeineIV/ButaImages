@@ -47,15 +47,6 @@ export const MASCOT_ANIMATIONS: Readonly<Record<MascotAnimationName, MascotAnima
     interruptible: true,
     moveSpeedPx: 98,
   },
-  'walk-small': {
-    name: 'walk-small',
-    label: 'Small Front Walk',
-    category: 'persistent',
-    clipId: 'cat-walk-front-small',
-    priority: 2,
-    interruptible: true,
-    moveSpeedPx: 74,
-  },
   run: {
     name: 'run',
     label: 'Running',
@@ -83,6 +74,16 @@ export const MASCOT_ANIMATIONS: Readonly<Record<MascotAnimationName, MascotAnima
     priority: 2,
     interruptible: true,
     moveSpeedPx: 0,
+    hoverLiftPx: 76,
+  },
+  'float-walk-front': {
+    name: 'float-walk-front',
+    label: 'Float Walk (Front)',
+    category: 'persistent',
+    clipId: 'cat-walk-front-small',
+    priority: 2,
+    interruptible: true,
+    moveSpeedPx: 68,
     hoverLiftPx: 76,
   },
   'float-pointing': {
@@ -376,7 +377,6 @@ export const PERSISTENT_ANIMATION_LIST: PersistentAnimationName[] = [
   'idle',
   'pointing',
   'walk',
-  'walk-small',
   'run',
   'float',
   'yarn-ball',
@@ -417,6 +417,7 @@ export function isFloatAnimation(name: MascotAnimationName): boolean {
   return (
     name === 'float' ||
     name === 'float-front' ||
+    name === 'float-walk-front' ||
     name === 'float-pointing' ||
     name === 'float-curve' ||
     name === 'float-c-stretch' ||
@@ -449,10 +450,10 @@ export function resolvePersistentTransitionChain(
 ): MascotTransitionStep[] {
   if (from === to) return [];
 
-  // Smooth Nano Banana 3 turn between side Floating Walk / Leap and front-facing Idle Floating / Float Pointing!
+  // Smooth aerial turn between side Floating Walk / Leap and front-facing Float Idle / Float Walk (Front) / Float Pointing!
   if (
     (from === 'float' || from === 'float-curve') &&
-    (to === 'float-front' || to === 'float-pointing')
+    (to === 'float-front' || to === 'float-walk-front' || to === 'float-pointing')
   ) {
     return [
       {
@@ -463,7 +464,7 @@ export function resolvePersistentTransitionChain(
     ];
   }
   if (
-    (from === 'float-front' || from === 'float-pointing') &&
+    (from === 'float-front' || from === 'float-walk-front' || from === 'float-pointing') &&
     (to === 'float' || to === 'float-curve')
   ) {
     return [
@@ -472,12 +473,12 @@ export function resolvePersistentTransitionChain(
         label: 'Front Idle to Float Walk',
         moveSpeedPx: 22,
         reverse: true,
-        startFrameIndex: 12,
+        startFrameIndex: 11,
       },
     ];
   }
 
-  // Switching between other floating persistent states is instant & airborne
+  // Switching between other floating persistent states (e.g. float-front <-> float-walk-front) is instant & airborne
   if (isFloatAnimation(from) && isFloatAnimation(to)) return [];
 
   // Yarn ball enters/exits cleanly via Idle when coming from moving/sleeping/floating states
@@ -488,26 +489,6 @@ export function resolvePersistentTransitionChain(
   if (from === 'yarn-ball') {
     if (to === 'idle' || to === 'idle-standing') return [];
     return resolvePersistentTransitionChain('idle', to);
-  }
-
-  // Small Front Walk matches Front Idle's silhouette so entering/leaving Idle or Walk is seamless
-  if ((isIdleLike(from) || from === 'walk') && to === 'walk-small') {
-    return [];
-  }
-  if (from === 'walk-small' && (isIdleLike(to) || to === 'walk')) {
-    return [];
-  }
-  if (from === 'walk-small' && to === 'run') {
-    return [{ clipId: 'cat-walking-to-running', label: 'Walking to Running', moveSpeedPx: 170 }];
-  }
-  if (from === 'run' && to === 'walk-small') {
-    return [{ clipId: 'cat-running-to-walking', label: 'Running to Walking', moveSpeedPx: 145 }];
-  }
-  if (from === 'walk-small' && isFloatAnimation(to)) {
-    return [{ clipId: 'cat-idle-to-floating', label: 'Idle to Floating', moveSpeedPx: 0 }];
-  }
-  if (isFloatAnimation(from) && to === 'walk-small') {
-    return [{ clipId: 'cat-floating-to-idle', label: 'Floating to Idle', moveSpeedPx: 0 }];
   }
 
   // Direct locomotion & posture transitions
@@ -618,7 +599,7 @@ export function resolveActionClipChain(
 ): MascotTransitionStep[] {
   // Contextual aerial actions when already floating!
   if (action === 'stretch' && isFloatAnimation(fromPersistent)) {
-    if (fromPersistent === 'float-front') {
+    if (fromPersistent === 'float-front' || fromPersistent === 'float-walk-front') {
       return [
         {
           clipId: 'cat-floating-front-stretch',
@@ -776,11 +757,11 @@ export function resolveActionClipChain(
     // Deep relieving stretch: combined with clip poseHolds (High-Arch F7..F10 + Front-Bow F15..F19) for soothing linger!
     stretch: { startFrac: 0.20, endFrac: 0.80, count: 1, pingPong: true },
     groom: { startFrac: 0.14, endFrac: 0.84, count: 3, pingPong: false },
-    // Strictly loop ONLY the belly-up rolling frames (idx 3..7 of 12f), playing getting-up (idx 8..11) ONCE at the end!
-    'roll-over': { startFrac: 0.27, endFrac: 0.64, count: 3, pingPong: true },
+    // Strictly loop ONLY the full belly-up rolling frames (idx 6..9 of 12f), keeping crouch (idx 3..5) in intro and getting-up (idx 10..11) ONCE at the end!
+    'roll-over': { startFrac: 0.55, endFrac: 0.82, count: 4, pingPong: true },
     'bat-sway': { startFrac: 0.08, endFrac: 0.86, count: 3, pingPong: false },
-    // Strictly loop ONLY the 16f seamless silky-tail belly-up wiggle frames (idx 7..22 of 30f), playing roll-up (idx 23..29) ONCE at the end!
-    'belly-rub': { startFrac: 0.245, endFrac: 0.76, count: 2, pingPong: false },
+    // Strictly loop ONLY the 16f seamless silky-tail belly-up wiggle frames (idx 5..20 of 26f), playing roll-up (idx 21..25) ONCE at the end!
+    'belly-rub': { startFrac: 0.21, endFrac: 0.81, count: 2, pingPong: false },
     'play-yarn': { startFrac: 0.10, endFrac: 0.88, count: 2, pingPong: false },
     // Long-lasting sustainable pointing & expressive loops!
     'idle-point': { startFrac: 0.0, endFrac: 1.0, count: 4, pingPong: false },
@@ -817,9 +798,10 @@ export function getRequiredClipIdsForCommand(
   if (def.clipId !== IDLE_LOADER_CLIP_ID) {
     ids.add(def.clipId);
   }
-  // Floating dynamically blends across front idle, floating walk, float-walk->front turn, elastic leap, mid-air stretches, play & pointing!
+  // Floating dynamically blends across front idle, front float walk, floating walk, float-walk->front turn, elastic leap, mid-air stretches, play & pointing!
   if (isFloatAnimation(target) || isFloatAnimation(fromPersistent)) {
     ids.add('cat-floating');
+    ids.add('cat-walk-front-small');
     ids.add('cat-floating-loop');
     ids.add('cat-float-walk-to-front');
     ids.add('cat-floating-and-curve');
@@ -831,9 +813,6 @@ export function getRequiredClipIdsForCommand(
   // Walking and running automatically play 180-degree C-curve turnaround pivots when reversing direction
   if (target === 'walk') {
     ids.add('cat-walk-pivot');
-    ids.add('cat-walk-front-small');
-  } else if (target === 'walk-small') {
-    ids.add('cat-walk-front-small');
   } else if (target === 'run') {
     ids.add('cat-run-pivot');
   }

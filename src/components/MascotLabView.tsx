@@ -225,10 +225,9 @@ export function MascotLabView({
         'cat-landing-to-walking',
         'cat-landing-to-running',
       ],
-      // Batch 3: Walk, Small Front Walk, Run, Pivots & Yarn Ball
+      // Batch 3: Walk, Run, Pivots & Yarn Ball
       [
         'cat-idle-to-walking',
-        'cat-walk-front-small',
         'cat-walking-to-idle',
         'cat-walk-pivot',
         'cat-idle-to-running',
@@ -239,10 +238,11 @@ export function MascotLabView({
         'cat-running-to-walking',
         'cat-playing-yarn-ball',
       ],
-      // Batch 4: All Floating sub-states & transitions (including Float Walk->Front Idle, Front Stretch, Front Play & Pointing)
+      // Batch 4: All Floating sub-states & transitions (including Float Walk (Front), Float Walk->Front Idle, Front Stretch, Front Play & Pointing)
       [
         'cat-idle-to-floating',
         'cat-floating',
+        'cat-walk-front-small',
         'cat-floating-loop',
         'cat-float-walk-to-front',
         'cat-floating-and-curve',

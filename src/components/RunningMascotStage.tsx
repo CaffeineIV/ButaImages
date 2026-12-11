@@ -84,7 +84,6 @@ const PERSISTENT_MODES: Array<{
   testId: string;
 }> = [
   { id: 'walk', label: 'Walk', testId: 'mascot-walk-btn' },
-  { id: 'walk-small', label: 'Small Walk', testId: 'mascot-walk-small-btn' },
   { id: 'run', label: 'Run', testId: 'mascot-run-toggle' },
   { id: 'float', label: 'Float', testId: 'mascot-float-btn' },
   { id: 'pointing', label: 'Point', testId: 'mascot-pointing-btn' },
@@ -1118,9 +1117,7 @@ export const RunningMascotStage = memo(function RunningMascotStage({
         ? 'stealth'
         : curAnim === 'run' || dist >= 34
           ? 'run'
-          : dist < 18
-            ? 'walk-small'
-            : 'walk';
+          : 'walk';
     handleSetPersistent(targetMode, clickXPct);
   };
 
@@ -1499,6 +1496,25 @@ export const RunningMascotStage = memo(function RunningMascotStage({
               }`}
             >
               Idle (Front)
+            </button>
+            <button
+              type="button"
+              onPointerEnter={() => warmPrefetchForCommand('float-walk-front')}
+              onClick={() => handleSetPersistent('float-walk-front')}
+              aria-pressed={
+                uiSnap.currentAnimation === 'float-walk-front' ||
+                uiSnap.pendingPersistent === 'float-walk-front' ||
+                uiSnap.activeClipId === 'cat-walk-front-small'
+              }
+              data-testid="mascot-float-walk-front-btn"
+              className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer border ${
+                uiSnap.currentAnimation === 'float-walk-front' ||
+                uiSnap.pendingPersistent === 'float-walk-front'
+                  ? 'bg-indigo-600 text-white border-indigo-600'
+                  : 'bg-white text-slate-700 border-indigo-200/80 hover:bg-indigo-50'
+              }`}
+            >
+              Front Walk
             </button>
             <button
               type="button"

@@ -87,8 +87,7 @@ const CLIP_IMPORTERS: Record<string, () => Promise<{ default: unknown }>> = {
   'cat-idle-sneeze-shake': () => import('./idleSneezeShake.json'),
   'cat-idle-to-startled-jump': () => import('./idleToStartledJump.json'),
 
-  // Walking & Running extras (5 clips including Small Front Walk & smooth 180-degree turnaround pivots)
-  'cat-walk-front-small': () => import('./walkFrontSmall.json'),
+  // Walking & Running extras (4 clips including smooth 180-degree turnaround pivots)
   'cat-walk-pivot': () => import('./walkPivot.json'),
   'cat-run-pivot': () => import('./runPivot.json'),
   'cat-running-to-jumping': () => import('./runningToJumping.json'),
@@ -99,11 +98,12 @@ const CLIP_IMPORTERS: Record<string, () => Promise<{ default: unknown }>> = {
   'cat-landing-to-walking': () => import('./landingToWalking.json'),
   'cat-landing-to-running': () => import('./landingToRunning.json'),
 
-  // Floating family (15 clips including Float Walk -> Front Idle transition)
+  // Floating family (16 clips including Float Walk (Front) & Float Walk -> Front Idle transition)
   'cat-idle-to-floating': () => import('./idleToFloating.json'),
   'cat-idle-to-floating-ascent': () => import('./idleToFloatingAscent.json'),
   'cat-idle-to-floating-stretch': () => import('./idleToFloatingStretch.json'),
   'cat-floating': () => import('./floating.json'),
+  'cat-walk-front-small': () => import('./walkFrontSmall.json'),
   'cat-floating-loop': () => import('./floatingLoop.json'),
   'cat-float-walk-to-front': () => import('./floatWalkToFront.json'),
   'cat-floating-and-curve': () => import('./floatingAndCurve.json'),
@@ -144,7 +144,6 @@ export const ACTION_CLIP_IDS: Record<
   walk: [
     'cat-idle-to-walking',
     'cat-walking-16f',
-    'cat-walk-front-small',
     'cat-walking-to-idle',
     'cat-running-to-walking',
     'cat-walk-pivot',
@@ -168,6 +167,7 @@ export const ACTION_CLIP_IDS: Record<
   float: [
     'cat-idle-to-floating',
     'cat-floating',
+    'cat-walk-front-small',
     'cat-floating-loop',
     'cat-float-walk-to-front',
     'cat-floating-and-curve',

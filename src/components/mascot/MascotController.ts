@@ -283,9 +283,10 @@ export function controllerSetAnimation(
     };
   }
 
-  // Click-to-fly Bezier swoop when already floating (or entering float with an explicit sky target)
+  // Click-to-fly Bezier swoop when already floating (or entering float with an explicit sky target),
+  // except `float-walk-front` which glides gently facing front without rotating sideways!
   const shouldBuildFlightCurve =
-    isFloatAnimation(target) && clampedTarget !== null;
+    isFloatAnimation(target) && target !== 'float-walk-front' && clampedTarget !== null;
 
   // If already in the requested persistent state and not transitioning, update target/curve cleanly
   if (
@@ -496,21 +497,38 @@ export function controllerSetAnimation(
 }
 
 /**
- * Convenience command to leap elastically along a cubic Bezier C-arc to `(targetXPct, targetLiftPx)`.
- * Preserves Idle Floating (`float-front`) if the mascot was hovering front-facing!
+ * Convenience command to glide or leap elastically to `(targetXPct, targetLiftPx)`:
+ * - Short floating distances glide gently facing front (`float-walk-front`, never grounded!).
+ * - Longer floating distances launch a sweeping positive-arc elastic Bezier leap.
  */
 export function controllerFlyTo(
   state: MascotControllerState,
   targetXPct: number,
   targetLiftPx: number,
 ): MascotControllerState {
+  const clampedX = clamp(targetXPct, 10, 90);
+  const clampedLift = clamp(targetLiftPx, 24, 145);
+  const floatDist = Math.hypot(
+    clampedX - state.xPct,
+    (clampedLift - Math.max(24, state.liftPx || state.cruiseAltitudePx)) * 0.35,
+  );
+  if (floatDist < 22) {
+    return controllerSetAnimation(state, 'float-walk-front', {
+      targetXPct: clampedX,
+      targetLiftPx: clampedLift,
+      force: true,
+    });
+  }
   const targetMode: PersistentAnimationName =
-    state.currentAnimation === 'float-front' || state.previousPersistent === 'float-front'
+    state.currentAnimation === 'float-front' ||
+    state.currentAnimation === 'float-walk-front' ||
+    state.previousPersistent === 'float-front' ||
+    state.previousPersistent === 'float-walk-front'
       ? 'float-front'
       : 'float';
   return controllerSetAnimation(state, targetMode, {
-    targetXPct,
-    targetLiftPx,
+    targetXPct: clampedX,
+    targetLiftPx: clampedLift,
     force: true,
   });
 }
@@ -1283,6 +1301,74 @@ export function stepMascotController(
         activeClipId = options.clips['cat-floating'] ? 'cat-floating' : 'cat-floating-loop';
         statusLabel = 'Idle Floating (Front)';
       }
+    } else if (state.currentAnimation === 'float-walk-front') {
+      // Airborne Float Walk (Front): cute front-facing aerial footstep glide — strictly floating, NEVER grounded!
+      const stepPhase =
+        ((state.frameIndex + state.frameAccum) / Math.max(1, frameCount)) * Math.PI * 2;
+      if (targetXPct !== null) {
+        const destLift = clamp(targetLiftPx ?? cruiseAltitudePx, 28, maxFlightLift);
+        const dx = targetXPct - xPct;
+        const dy = destLift - liftPx;
+        const horizStepPct = ((currentDef.moveSpeedPx * speedFactor * dtSec) / stageWidth) * 100;
+        const moveX = Math.abs(dx) <= horizStepPct ? dx : Math.sign(dx) * horizStepPct;
+        const liftBlend = 1 - Math.exp(-safeDt / 200);
+        xPct = clamp(xPct + moveX, 8, 92);
+        liftPx = clamp(liftPx + dy * liftBlend, 24, maxFlightLift);
+        if (Math.abs(dx) > 0.6) {
+          facing = dx >= 0 ? 'right' : 'left';
+        }
+        const instVx = (((xPct - prevX) / 100) * stageWidth) / Math.max(0.004, dtSec);
+        const instVy = (liftPx - prevLift) / Math.max(0.004, dtSec);
+        vxPx = vxPx + (instVx - vxPx) * (1 - Math.exp(-safeDt / 120));
+        vyPx = vyPx + (instVy - vyPx) * (1 - Math.exp(-safeDt / 120));
+        if (Math.abs(targetXPct - xPct) <= 1.2 && Math.abs(destLift - liftPx) <= 6) {
+          // Arrived cleanly -> settle seamlessly into Idle Floating (Front) with zero pop!
+          xPct = clamp(targetXPct, 8, 92);
+          liftPx = destLift;
+          cruiseAltitudePx = destLift;
+          const settled = controllerSetAnimation(
+            {
+              ...state,
+              xPct,
+              liftPx,
+              cruiseAltitudePx,
+              facing,
+              vxPx: vxPx * 0.25,
+              vyPx: 0,
+              targetXPct: null,
+              targetLiftPx: null,
+              elapsedMs: nextElapsedMs,
+            },
+            'float-front',
+            { force: true },
+          );
+          return settled;
+        }
+      } else {
+        // Gentle front-facing aerial patrol across the sky
+        flightPhase += dtSec * 0.24 * speedFactor;
+        const desiredX = 50 + Math.sin(flightPhase) * 26;
+        const waveY =
+          Math.sin(flightPhase * 2) * 10 + Math.cos(flightPhase * 1.1) * 4.5;
+        const desiredLift = clamp(cruiseAltitudePx + waveY, 30, maxFlightLift);
+        const glideBlend = 1 - Math.exp(-safeDt / 340);
+        xPct = clamp(xPct + (desiredX - xPct) * glideBlend, 8, 92);
+        liftPx = clamp(liftPx + (desiredLift - liftPx) * glideBlend, 24, maxFlightLift);
+        const instVx = (((xPct - prevX) / 100) * stageWidth) / Math.max(0.004, dtSec);
+        const instVy = (liftPx - prevLift) / Math.max(0.004, dtSec);
+        vxPx = vxPx + (instVx - vxPx) * (1 - Math.exp(-safeDt / 140));
+        vyPx = vyPx + (instVy - vyPx) * (1 - Math.exp(-safeDt / 140));
+        if (Math.abs(vxPx) > 8) {
+          facing = vxPx >= 0 ? 'right' : 'left';
+        }
+      }
+      bodyScaleY = 1 + 0.016 * Math.abs(Math.sin(stepPhase));
+      bodyScaleX = 1 - 0.01 * Math.abs(Math.sin(stepPhase));
+      skewDeg = clamp((vxPx / 160) * 2.8, -3, 3);
+      activeClipId = options.clips['cat-walk-front-small']
+        ? 'cat-walk-front-small'
+        : 'cat-floating';
+      statusLabel = 'Float Walk (Front)';
     } else if (hoverHoldMs > 0) {
       // Post-leap serene weightless hover in front-facing idle before resuming Floating Walk!
       hoverHoldMs = Math.max(0, hoverHoldMs - safeDt * speedFactor);
@@ -1347,9 +1433,11 @@ export function stepMascotController(
       bodyScaleY -= wave * 0.06;
     }
 
-    // Expressive banking during elastic leap, serene calm pitch during float-walk, level during idle-front / float-pointing
+    // Expressive banking during elastic leap, serene calm pitch during float-walk, level during idle-front / float-walk-front / float-pointing
     if (
-      (state.currentAnimation === 'float-front' || state.currentAnimation === 'float-pointing') &&
+      (state.currentAnimation === 'float-front' ||
+        state.currentAnimation === 'float-walk-front' ||
+        state.currentAnimation === 'float-pointing') &&
       !flightCurve
     ) {
       bankDeg = bankDeg * Math.exp(-safeDt / 140);
@@ -1556,11 +1644,6 @@ export function stepMascotController(
       bodyScaleY = 1 + 0.022 * Math.sin(stridePhase);
       bodyScaleX = 1 - 0.014 * Math.sin(stridePhase);
       skewDeg = walkDir * 1.4 * Math.cos(stridePhase);
-    } else if (state.currentAnimation === 'walk-small') {
-      // Adorable gentle front-facing little footsteps buoyancy matching Front Idle!
-      const stepPhase = ((state.frameIndex + state.frameAccum) / Math.max(1, frameCount)) * Math.PI * 2;
-      bodyScaleY = 1 + 0.016 * Math.abs(Math.sin(stepPhase));
-      bodyScaleX = 1 - 0.009 * Math.abs(Math.sin(stepPhase));
     }
 
     // Apply responsive elastic C-curve recoil when rapidly reversing direction in non-pivot states
@@ -1599,7 +1682,6 @@ export function stepMascotController(
       targetXPct !== null &&
       !state.activeTransition &&
       (state.currentAnimation === 'walk' ||
-        state.currentAnimation === 'walk-small' ||
         state.currentAnimation === 'run' ||
         state.currentAnimation === 'stealth')
     ) {
@@ -1610,9 +1692,7 @@ export function stepMascotController(
           ? 82 * speedFactor
           : state.currentAnimation === 'walk'
             ? 32 * speedFactor
-            : state.currentAnimation === 'walk-small'
-              ? 14 * speedFactor
-              : 20 * speedFactor;
+            : 20 * speedFactor;
       const brakeLeadPct = clamp((brakeLeadPx / stageWidth) * 100, 1.4, 13.5);
       if (Math.abs(dx) <= brakeLeadPct) {
         const arrived = controllerSetAnimation(

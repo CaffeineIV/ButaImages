@@ -31,6 +31,16 @@ test('hero manifest covers all 56 baked Eyeless Cat clips across 8 families with
     STEALTH_SET_SUMMARIES.length +
     ACTIONS_SET_SUMMARIES.length;
   assert.equal(groupedTotal, MASCOT_CLIP_SUMMARIES.length);
+  assert.equal(WALKING_SET_SUMMARIES.length, 4);
+  assert.equal(FLOATING_SET_SUMMARIES.length, 16);
+  assert.ok(
+    FLOATING_SET_SUMMARIES.some((c) => c.id === 'cat-walk-front-small'),
+    'Float Walk (Front) must belong strictly to the Floating family',
+  );
+  assert.ok(
+    !WALKING_SET_SUMMARIES.some((c) => c.id === 'cat-walk-front-small'),
+    'Float Walk (Front) must NOT appear in grounded Walking family',
+  );
 
   for (const summary of MASCOT_CLIP_SUMMARIES) {
     assert.ok(hasMascotClipImporter(summary.id), `Missing lazy importer for ${summary.id}`);
@@ -124,7 +134,7 @@ test('lazy clip loaders hydrate core locomotion sets and all new CaffeineIV/myC4
   assert.equal(stealth.frames.length, 16);
   assert.equal(floatIdle.frames.length, 20);
   assert.equal(floatLoop.frames.length, 20);
-  assert.equal(floatWalkToFront.frames.length, 13);
+  assert.equal(floatWalkToFront.frames.length, 12);
   assert.equal(floatLeap.frames.length, 18);
   assert.equal(floatStretch.frames.length, 16);
   assert.equal(floatFrontStretch.frames.length, 12);
@@ -136,11 +146,21 @@ test('lazy clip loaders hydrate core locomotion sets and all new CaffeineIV/myC4
   assert.equal(floatPointing.role, 'loop');
   assert.equal(walkFrontSmall.frames.length, 16);
   assert.equal(walkFrontSmall.role, 'loop');
+  assert.equal(walkFrontSmall.setId, 'floating');
+  // Verify Float Walk (Front) paws hover cleanly airborne above y=136 floor across all 16 frames
+  for (const fr of walkFrontSmall.frames) {
+    const ys = (fr.ink.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number).filter((_, i) => i % 2 === 1);
+    const maxY = Math.max(...ys);
+    assert.ok(
+      maxY <= 131.5,
+      `Float Walk (Front) frame ${fr.n} must hover airborne above floor (maxY=${maxY.toFixed(1)})`,
+    );
+  }
   assert.equal(walkPivot.frames.length, 20);
   assert.equal(runPivot.frames.length, 20);
   assert.equal(headTiltCurious.frames.length, 16);
   assert.equal(happyPurr.frames.length, 18);
-  assert.equal(bellyRub.frames.length, 30);
+  assert.equal(bellyRub.frames.length, 26);
   assert.equal(cozyReading.frames.length, 16);
   assert.equal(cozyReading.palette.prop, '#C8704B');
   assert.equal(

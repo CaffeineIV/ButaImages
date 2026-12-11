@@ -665,7 +665,7 @@ test('all 4 floating sub-states (idle-front, float-walk, elastic float-leap, and
   let rev = controllerSetAnimation(state, 'float');
   assert.equal(rev.activeClipId, 'cat-float-walk-to-front');
   assert.equal(rev.activeTransition?.reverse, true);
-  assert.equal(rev.frameIndex, 12);
+  assert.equal(rev.frameIndex, 11);
   let sawDescendingFrame = false;
   let prevRevFrame = rev.frameIndex;
   for (let i = 0; i < 40 && rev.activeTransition; i++) {
@@ -913,7 +913,7 @@ test('floating Bezier paths arch positively upwards across typical sky elevation
     );
   }
 
-  // 2. Roll Over (12f): repeatSection strictly stays in belly-up frames (idx <= 7), playing getting-up (idx 8..11) ONCE at the end
+  // 2. Roll Over (12f): repeatSection strictly stays in full belly-up frames (idx 6..9), keeping crouch (idx 3..5) in intro and getting-up (idx 10..11) ONCE at the end
   const realRoll = JSON.parse(
     fs.readFileSync(path.join(process.cwd(), 'src', 'data', 'mascotSets', 'rollingOver.json'), 'utf8'),
   ) as BakedAnimationClip;
@@ -923,30 +923,42 @@ test('floating Bezier paths arch positively upwards across typical sky elevation
   const realClips = { ...TEST_CLIPS, 'cat-rolling-over': realRoll, 'cat-idle-belly-rub': realBelly };
 
   let rState = controllerPlayAction(createInitialMascotControllerState('idle'), 'roll-over').state;
-  const rollEndIdx = Math.round((rState.activeTransition!.repeatSection!.endFrac) * (realRoll.frames.length - 1));
-  assert.ok(rollEndIdx <= 7, `roll-over repeat endIdx must exclude getting-up frames 8..11 (got ${rollEndIdx})`);
+  const rollStartIdx = Math.floor(rState.activeTransition!.repeatSection!.startFrac * (realRoll.frames.length - 1));
+  const rollEndIdx = Math.floor(rState.activeTransition!.repeatSection!.endFrac * (realRoll.frames.length - 1));
+  assert.equal(rollStartIdx, 6, `roll-over repeat startIdx must stay strictly on full belly-up frame 6+ (got ${rollStartIdx})`);
+  assert.equal(rollEndIdx, 9, `roll-over repeat endIdx must stay strictly on full belly-up frame 9 and exclude getting-up 10..11 (got ${rollEndIdx})`);
+  let minFrameDuringRepeat = 99;
   let maxFrameBeforeFinalRepeat = 0;
-  for (let i = 0; i < 300; i++) {
+  let enteredBellyLoop = false;
+  for (let i = 0; i < 400; i++) {
     rState = stepMascotController(rState, 33, { stageWidthPx: 900, clips: realClips });
-    if (rState.activeTransition && rState.stepRepeatCount < rState.activeTransition.repeatSection!.count) {
-      if (rState.frameIndex > maxFrameBeforeFinalRepeat) maxFrameBeforeFinalRepeat = rState.frameIndex;
+    if (rState.activeTransition) {
+      if (rState.frameIndex >= rollStartIdx) enteredBellyLoop = true;
+      if (enteredBellyLoop && rState.stepRepeatCount < rState.activeTransition.repeatSection!.count) {
+        if (rState.frameIndex < minFrameDuringRepeat) minFrameDuringRepeat = rState.frameIndex;
+        if (rState.frameIndex > maxFrameBeforeFinalRepeat) maxFrameBeforeFinalRepeat = rState.frameIndex;
+      }
     }
     if (rState.currentAnimation === 'idle' && !rState.activeTransition) break;
   }
   assert.ok(
-    maxFrameBeforeFinalRepeat <= 7,
-    `roll-over must never enter getting-up frames during repeat loop (hit idx ${maxFrameBeforeFinalRepeat})`,
+    minFrameDuringRepeat >= 6,
+    `roll-over must never return near crouching/standing frames (0..5) during mid-loop (hit idx ${minFrameDuringRepeat})`,
+  );
+  assert.ok(
+    maxFrameBeforeFinalRepeat <= 9,
+    `roll-over must never enter getting-up frames (10..11) during repeat loop (hit idx ${maxFrameBeforeFinalRepeat})`,
   );
 
-  // 3. Belly Rub (30f): repeatSection strictly loops silky-tail belly-up frames (idx 7..22), playing roll-up (idx 23..29) ONCE at the end
-  assert.equal(realBelly.frames.length, 30);
+  // 3. Belly Rub (26f): repeatSection strictly loops silky-tail belly-up frames (idx 5..20), playing roll-up (idx 21..25) ONCE at the end
+  assert.equal(realBelly.frames.length, 26);
   let bState = controllerPlayAction(createInitialMascotControllerState('idle'), 'belly-rub').state;
   const bellyRep = bState.activeTransition!.repeatSection!;
   assert.equal(bellyRep.pingPong, false, 'belly-rub should loop continuously forward through seamless 16f silky-tail cycle');
   const bellyStartIdx = Math.floor(bellyRep.startFrac * (realBelly.frames.length - 1));
   const bellyEndIdx = Math.floor(bellyRep.endFrac * (realBelly.frames.length - 1));
-  assert.equal(bellyStartIdx, 7, `belly-rub repeat startIdx must begin at seamless loop idx 7 (got ${bellyStartIdx})`);
-  assert.equal(bellyEndIdx, 22, `belly-rub repeat endIdx must exclude roll-up frames 23..29 (got ${bellyEndIdx})`);
+  assert.equal(bellyStartIdx, 5, `belly-rub repeat startIdx must begin at seamless loop idx 5 (got ${bellyStartIdx})`);
+  assert.equal(bellyEndIdx, 20, `belly-rub repeat endIdx must exclude roll-up frames 21..25 (got ${bellyEndIdx})`);
   let maxBellyDuringLoop = 0;
   for (let i = 0; i < 500; i++) {
     bState = stepMascotController(bState, 33, { stageWidthPx: 900, clips: realClips });
@@ -956,7 +968,7 @@ test('floating Bezier paths arch positively upwards across typical sky elevation
     if (bState.currentAnimation === 'idle' && !bState.activeTransition) break;
   }
   assert.ok(
-    maxBellyDuringLoop <= 22,
+    maxBellyDuringLoop <= 20,
     `belly-rub must never enter roll-up frames during repeat loop (hit idx ${maxBellyDuringLoop})`,
   );
   assert.equal(bState.currentAnimation, 'idle', 'belly-rub must complete roll-up and return cleanly to idle');
@@ -1052,25 +1064,42 @@ test('pickMascotClickResponse strictly separates floating click reactions/run-aw
   assert.deepEqual(sleepResp, { kind: 'action', action: 'stretch' });
 });
 
-test('Small Front Walk (walk-small) starts seamlessly from idle, walks to nearby targets, and settles cleanly', () => {
-  let state = createInitialMascotControllerState('idle');
-  state = controllerSetAnimation(state, 'walk-small', { targetXPct: 40 });
-  assert.equal(state.currentAnimation, 'walk-small');
-  assert.equal(state.activeClipId, 'cat-walk-front-small');
-  assert.equal(state.activeTransition, null, 'Small Front Walk shares Front Idle silhouette for instant start');
+test('Float Walk (Front) (float-walk-front) is strictly airborne, starts seamlessly from float-front, and auto-handles short floating moves', () => {
+  assert.equal(isFloatAnimation('float-walk-front'), true);
+  assert.equal(MASCOT_ANIMATIONS['float-walk-front'].clipId, 'cat-walk-front-small');
 
+  // Seamless zero-pop transition from float-front -> float-walk-front (both front-facing airborne)
+  let state = createInitialMascotControllerState('float-front');
   const startX = state.xPct;
+  state = controllerSetAnimation(state, 'float-walk-front', {
+    targetXPct: startX + 14,
+    targetLiftPx: 82,
+    force: true,
+  });
+  assert.equal(state.currentAnimation, 'float-walk-front');
+  assert.equal(state.activeClipId, 'cat-walk-front-small');
+  assert.equal(state.activeTransition, null, 'Float Walk (Front) shares Idle Floating (Front) silhouette for instant start');
+  assert.equal(state.flightCurve, null, 'Float Walk (Front) glides facing front without switching to side Bezier leap');
+
   for (let i = 0; i < 80; i++) {
     state = stepMascotController(state, 40, { stageWidthPx: 900, clips: TEST_CLIPS });
-    if (state.currentAnimation === 'idle') break;
+    assert.ok(state.liftPx > 24, `Float Walk (Front) must stay airborne, got liftPx=${state.liftPx}`);
+    if (state.currentAnimation === 'float-front') break;
   }
-  assert.equal(state.currentAnimation, 'idle', 'Small Front Walk should settle smoothly into idle upon reaching target');
-  assert.ok(state.xPct > startX + 8, `Small Front Walk should travel smoothly toward target (start=${startX}, end=${state.xPct.toFixed(1)})`);
+  assert.equal(state.currentAnimation, 'float-front', 'Float Walk (Front) should settle smoothly into Idle Floating (Front) upon arrival');
+  assert.ok(state.xPct > startX + 10, `Float Walk (Front) should glide smoothly toward nearby sky target (start=${startX}, end=${state.xPct.toFixed(1)})`);
 
-  const req = getRequiredClipIdsForCommand('walk-small', 'idle');
+  // Short floating click auto-selects float-walk-front; long floating click launches sweeping elastic leap
+  const shortHop = controllerFlyTo(state, state.xPct + 10, state.liftPx + 4);
+  assert.equal(shortHop.currentAnimation, 'float-walk-front');
+  assert.equal(shortHop.activeClipId, 'cat-walk-front-small');
+
+  const longLeap = controllerFlyTo(state, 86, 118);
+  assert.ok(longLeap.flightCurve !== null, 'Long floating click should launch cubic Bezier leap');
+
+  const req = getRequiredClipIdsForCommand('float-walk-front', 'float');
   assert.ok(req.includes('cat-walk-front-small'));
-  const floatReq = getRequiredClipIdsForCommand('float-front', 'float');
-  assert.ok(floatReq.includes('cat-float-walk-to-front'));
+  assert.ok(req.includes('cat-float-walk-to-front'));
 });
 
 
