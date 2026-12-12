@@ -1,33 +1,37 @@
 /**
- * PixiJS + TexturePacker-Inspired HiDPI Vector Sprite Atlas Engine
+ * PixiJS + TexturePacker-Inspired Multi-Page HiDPI Vector Sprite Atlas Engine
  *
  * Adopts core performance patterns from PixiJS 8 (`Spritesheet` / `Texture` atlas batching)
  * and TexturePacker (packed grid rects, padding to prevent bleed, `sourceSize`, `anchor` pivots,
  * and standard PixiJS JSON Hash metadata):
  *
- *  - Compiles any `BakedAnimationClip` (all 5 vector cel layers: ink, coat, belly, ear, prop)
- *    ONCE into a single HiDPI GPU-backed `<canvas>` texture atlas via native `Path2D` (~4–8ms,
- *    zero DOM SVG parsing, zero async image decoding).
- *  - Caches compiled atlases in a bounded LRU `VectorSpriteAtlasCache` keyed by clip + palette.
- *  - Renders every 60fps stage frame with a single `ctx.drawImage()` blit (~0.05ms) and zero
- *    React re-renders.
- *  - Exports standard PixiJS 8 / TexturePacker JSON Hash + PNG sprite sheets for external engines.
+ *  - Compiles any `BakedAnimationClip` (all 6 vector cel layers: ink, coat, shade, belly, ear, prop)
+ *    ONCE into bounded multi-page HiDPI `<canvas>` textures (`<= 2048x2048` per page so 60fps clips
+ *    never hit GPU/SwiftShader texture limits or render blank in headless capture).
+ *  - Includes a direct `Path2D` fallback if any atlas page canvas is evicted or zero-sized.
+ *  - Caches compiled atlases in a bounded LRU `VectorSpriteAtlasCache` keyed by clip + frame
+ *    signature + full palette (including rim-locked `shade`).
  */
 
 import {
   DEFAULT_EYELESS_CAT_PALETTE,
   deriveInkFromCoatHex,
+  deriveShadeFromCoatHex,
   type BakedAnimationClip,
   type BakedClipPalette,
   type BakedVectorFrame,
 } from './animationSetBaker';
+
+export const MAX_ATLAS_PAGE_DIM_PX = 2048;
 
 export interface AtlasFrameRect {
   /** Frame 1-based number (`frame.n`) */
   n: number;
   /** Frame name inside TexturePacker / PixiJS atlas */
   name: string;
-  /** Source rectangle inside atlas texture (in physical pixels) */
+  /** 0-based page index inside `CompiledSpriteAtlas.pages` */
+  pageIndex: number;
+  /** Source rectangle inside its page texture (in physical pixels) */
   x: number;
   y: number;
   w: number;
@@ -36,13 +40,26 @@ export interface AtlasFrameRect {
   sh?: [number, number, number, number];
 }
 
+export interface SpriteAtlasPageSpec {
+  pageIndex: number;
+  widthPx: number;
+  heightPx: number;
+  rows: number;
+}
+
 export interface SpriteAtlasLayout {
   cols: number;
   rows: number;
+  rowsPerPage: number;
+  pageCount: number;
+  maxPageDimPx: number;
+  pages: SpriteAtlasPageSpec[];
   cellWidthPx: number;
   cellHeightPx: number;
   paddingPx: number;
+  /** Page 0 width (kept for compatibility with single-page consumers) */
   atlasWidthPx: number;
+  /** Page 0 height (kept for compatibility with single-page consumers) */
   atlasHeightPx: number;
   viewWidth: number;
   viewHeight: number;
@@ -55,12 +72,19 @@ export interface SpriteAtlasLayout {
 export interface CompiledSpriteAtlas {
   key: string;
   clipId: string;
+  /** Page 0 canvas (backwards-compatible alias for `pages[0]`) */
   canvas: HTMLCanvasElement;
+  /** Bounded multi-page canvases, each guaranteed <= maxPageDimPx on both axes */
+  pages: HTMLCanvasElement[];
   layout: SpriteAtlasLayout;
   palette: BakedClipPalette;
   dpr: number;
   /** Pre-warmed frame count */
   frameCount: number;
+  /** Original frames retained for zero-blank direct Path2D fallback */
+  frames: readonly BakedVectorFrame[];
+  includeShadow: boolean;
+  includeProp: boolean;
 }
 
 export interface TexturePackerAtlasJson {
@@ -88,12 +112,14 @@ export interface TexturePackerAtlasJson {
 }
 
 export interface AtlasCompileOptions {
-  /** Logical cell width in CSS px before DPR scaling (default 240) */
+  /** Logical cell width in CSS px before DPR scaling (default 184) */
   logicalCellWidth?: number;
-  /** Device pixel ratio multiplier (default 2, clamped 1..2.5) */
+  /** Device pixel ratio multiplier (default 1.5, clamped 1..2.5) */
   dpr?: number;
-  /** Extrude/gutter padding between packed frames to eliminate bilinear texture bleed (default 4px) */
+  /** Extrude/gutter padding between packed frames to eliminate bilinear texture bleed (default 2px) */
   paddingPx?: number;
+  /** Maximum width/height per atlas canvas page (default 2048px) */
+  maxPageDimPx?: number;
   /** Whether to bake the ground shadow into the atlas (false on live stage so shadow stays grounded during jumps/flight) */
   includeShadow?: boolean;
   /** Whether to include baked prop layers (e.g. floor yarn ball); defaults to true */
@@ -105,8 +131,9 @@ export interface AtlasCompileOptions {
 }
 
 /**
- * Pure deterministic TexturePacker-style grid packer.
- * Calculates compact atlas dimensions and padded frame rects (zero bleed between adjacent cells).
+ * Pure deterministic TexturePacker-style multi-page grid packer.
+ * Keeps every canvas page strictly <= `maxPageDimPx` (default 2048px) so 60–96 frame 60fps
+ * animations never hit WebGL/2D texture ceilings or blank out in headless software rendering.
  */
 export function computeSpriteAtlasLayout(
   clip: Pick<BakedAnimationClip, 'id' | 'viewWidth' | 'viewHeight' | 'frames'>,
@@ -115,35 +142,62 @@ export function computeSpriteAtlasLayout(
     dpr?: number;
     paddingPx?: number;
     maxCols?: number;
+    maxPageDimPx?: number;
   },
 ): SpriteAtlasLayout {
   const viewWidth = Math.max(1, clip.viewWidth || 240);
   const viewHeight = Math.max(1, clip.viewHeight || 150);
   const dpr = Math.max(1, Math.min(2.5, options?.dpr ?? 2));
+  const maxPageDimPx = Math.max(512, Math.round(options?.maxPageDimPx ?? MAX_ATLAS_PAGE_DIM_PX));
   const logicalW = Math.max(96, Math.min(480, Math.round(options?.logicalCellWidth ?? 240)));
-  const cellWidthPx = Math.round(logicalW * dpr);
-  const cellHeightPx = Math.round(cellWidthPx * (viewHeight / viewWidth));
+  const cellWidthPx = Math.min(maxPageDimPx - 8, Math.round(logicalW * dpr));
+  const cellHeightPx = Math.min(
+    maxPageDimPx - 8,
+    Math.round(cellWidthPx * (viewHeight / viewWidth)),
+  );
   const paddingPx = Math.max(0, Math.round((options?.paddingPx ?? 3) * dpr));
-
-  const frameCount = Math.max(1, clip.frames.length);
-  const maxCols = Math.max(1, options?.maxCols ?? 6);
-  const cols = Math.min(maxCols, Math.ceil(Math.sqrt(frameCount * (cellHeightPx / cellWidthPx) * 1.35)));
-  const clampedCols = Math.max(1, Math.min(frameCount, cols));
-  const rows = Math.max(1, Math.ceil(frameCount / clampedCols));
 
   const strideX = cellWidthPx + paddingPx;
   const strideY = cellHeightPx + paddingPx;
-  const atlasWidthPx = clampedCols * strideX + paddingPx;
-  const atlasHeightPx = rows * strideY + paddingPx;
+  const maxFitCols = Math.max(1, Math.floor((maxPageDimPx - paddingPx) / strideX));
+  const maxFitRows = Math.max(1, Math.floor((maxPageDimPx - paddingPx) / strideY));
+
+  const frameCount = Math.max(1, clip.frames.length);
+  const requestedMaxCols = Math.max(1, options?.maxCols ?? maxFitCols);
+  const idealCols = Math.ceil(Math.sqrt(frameCount * (cellHeightPx / cellWidthPx) * 1.35));
+  const clampedCols = Math.max(1, Math.min(frameCount, requestedMaxCols, maxFitCols, idealCols));
+  const totalRows = Math.max(1, Math.ceil(frameCount / clampedCols));
+  const rowsPerPage = Math.max(1, Math.min(totalRows, maxFitRows));
+  const pageCount = Math.max(1, Math.ceil(totalRows / rowsPerPage));
+
+  const pages: SpriteAtlasPageSpec[] = [];
+  for (let p = 0; p < pageCount; p++) {
+    const startRow = p * rowsPerPage;
+    const pageRows = Math.max(1, Math.min(rowsPerPage, totalRows - startRow));
+    const pageFrames = Math.min(
+      clampedCols,
+      Math.max(1, frameCount - startRow * clampedCols),
+    );
+    const pageCols = pageRows > 1 ? clampedCols : pageFrames;
+    pages.push({
+      pageIndex: p,
+      widthPx: pageCols * strideX + paddingPx,
+      heightPx: pageRows * strideY + paddingPx,
+      rows: pageRows,
+    });
+  }
 
   const frames: AtlasFrameRect[] = clip.frames.map((fr, idx) => {
     const col = idx % clampedCols;
-    const row = Math.floor(idx / clampedCols);
+    const globalRow = Math.floor(idx / clampedCols);
+    const pageIndex = Math.floor(globalRow / rowsPerPage);
+    const localRow = globalRow % rowsPerPage;
     return {
       n: fr.n,
       name: `${clip.id}_${String(fr.n).padStart(2, '0')}.png`,
+      pageIndex,
       x: paddingPx + col * strideX,
-      y: paddingPx + row * strideY,
+      y: paddingPx + localRow * strideY,
       w: cellWidthPx,
       h: cellHeightPx,
       sh: fr.sh,
@@ -152,12 +206,16 @@ export function computeSpriteAtlasLayout(
 
   return {
     cols: clampedCols,
-    rows,
+    rows: totalRows,
+    rowsPerPage,
+    pageCount,
+    maxPageDimPx,
+    pages,
     cellWidthPx,
     cellHeightPx,
     paddingPx,
-    atlasWidthPx,
-    atlasHeightPx,
+    atlasWidthPx: pages[0]?.widthPx ?? strideX + paddingPx,
+    atlasHeightPx: pages[0]?.heightPx ?? strideY + paddingPx,
     viewWidth,
     viewHeight,
     scaleX: cellWidthPx / viewWidth,
@@ -199,7 +257,7 @@ export function buildTexturePackerAtlasJson(
     },
     meta: {
       app: 'EyelessCat SpriteAtlasEngine',
-      version: '1.0',
+      version: '2.0',
       image: imageFilename,
       format: 'RGBA8888',
       size: { w: layout.atlasWidthPx, h: layout.atlasHeightPx },
@@ -216,10 +274,16 @@ export function resolveAtlasPalette(
 ): BakedClipPalette {
   if (paletteOverride) return paletteOverride;
   const base = clipPalette ?? DEFAULT_EYELESS_CAT_PALETTE;
-  if (!coatColor) return base;
+  if (!coatColor) {
+    return {
+      ...base,
+      shade: base.shade ?? deriveShadeFromCoatHex(base.coat),
+    };
+  }
   return {
     ...base,
     coat: coatColor,
+    shade: deriveShadeFromCoatHex(coatColor),
     ink: deriveInkFromCoatHex(coatColor),
   };
 }
@@ -231,12 +295,22 @@ export function buildAtlasCacheKey(
   includeShadow: boolean,
   includeProp = true,
 ): string {
-  const frameSig = `${clip.frames.length}:${clip.frames[0]?.n ?? 0}:${clip.frames[clip.frames.length - 1]?.n ?? 0}`;
+  const first = clip.frames[0];
+  const last = clip.frames[clip.frames.length - 1];
+  const frameSig = [
+    clip.frames.length,
+    first?.n ?? 0,
+    last?.n ?? 0,
+    first?.ink.length ?? 0,
+    last?.ink.length ?? 0,
+    first?.shade?.length ?? 0,
+  ].join(':');
   return [
     clip.id,
     frameSig,
     palette.ink,
     palette.coat,
+    palette.shade ?? deriveShadeFromCoatHex(palette.coat),
     palette.belly,
     palette.ear,
     includeProp ? (palette.prop ?? '') : 'noprop',
@@ -269,6 +343,10 @@ function drawBakedFrameLayers(
   if (frame.coat) {
     ctx.fillStyle = palette.coat;
     ctx.fill(new Path2D(frame.coat), 'evenodd');
+  }
+  if (frame.shade) {
+    ctx.fillStyle = palette.shade ?? deriveShadeFromCoatHex(palette.coat);
+    ctx.fill(new Path2D(frame.shade), 'evenodd');
   }
   if (frame.belly) {
     ctx.fillStyle = palette.belly;
@@ -313,8 +391,8 @@ function drawBakedFrameLayers(
 }
 
 /**
- * Synchronously compiles a `BakedAnimationClip` into a HiDPI offscreen `<canvas>` sprite atlas.
- * Typically takes 4–8ms for a full 30-frame clip using native browser `Path2D`.
+ * Synchronously compiles a `BakedAnimationClip` into one or more bounded HiDPI `<canvas>`
+ * sprite atlas pages (`<= 2048x2048` each) using native browser `Path2D`.
  */
 export function compileClipToSpriteAtlas(
   clip: BakedAnimationClip,
@@ -330,47 +408,60 @@ export function compileClipToSpriteAtlas(
     logicalCellWidth: options?.logicalCellWidth ?? 184,
     dpr,
     paddingPx: options?.paddingPx ?? 2,
+    maxPageDimPx: options?.maxPageDimPx ?? MAX_ATLAS_PAGE_DIM_PX,
   });
 
-  const canvas = document.createElement('canvas');
-  canvas.width = layout.atlasWidthPx;
-  canvas.height = layout.atlasHeightPx;
+  const pages: HTMLCanvasElement[] = layout.pages.map((spec) => {
+    const c = document.createElement('canvas');
+    c.width = spec.widthPx;
+    c.height = spec.heightPx;
+    return c;
+  });
 
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-
-    for (let i = 0; i < clip.frames.length; i++) {
-      const fr = clip.frames[i];
-      const rect = layout.frames[i];
-      if (!fr || !rect) continue;
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(rect.x, rect.y, rect.w, rect.h);
-      ctx.clip();
-      ctx.translate(rect.x, rect.y);
-      ctx.scale(layout.scaleX, layout.scaleY);
-      drawBakedFrameLayers(ctx, fr, palette, includeShadow, includeProp);
-      ctx.restore();
+  const contexts = pages.map((p) => {
+    const ctx = p.getContext('2d');
+    if (ctx) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
     }
+    return ctx;
+  });
+
+  for (let i = 0; i < clip.frames.length; i++) {
+    const fr = clip.frames[i];
+    const rect = layout.frames[i];
+    if (!fr || !rect) continue;
+    const ctx = contexts[rect.pageIndex];
+    if (!ctx) continue;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(rect.x, rect.y, rect.w, rect.h);
+    ctx.clip();
+    ctx.translate(rect.x, rect.y);
+    ctx.scale(layout.scaleX, layout.scaleY);
+    drawBakedFrameLayers(ctx, fr, palette, includeShadow, includeProp);
+    ctx.restore();
   }
 
   return {
     key: buildAtlasCacheKey(clip, palette, dpr, includeShadow, includeProp),
     clipId: clip.id,
-    canvas,
+    canvas: pages[0],
+    pages,
     layout,
     palette,
     dpr,
     frameCount: clip.frames.length,
+    frames: clip.frames,
+    includeShadow,
+    includeProp,
   };
 }
 
 /**
- * Draws a single frame from a compiled HiDPI sprite atlas onto a target stage 2D canvas
- * with sub-pixel transform support (position, flipX, rotation/banking, squash-and-stretch, alpha).
+ * Draws a single frame from a compiled multi-page HiDPI sprite atlas onto a target stage 2D canvas
+ * with sub-pixel transform support and automatic direct `Path2D` fallback so frames never render blank.
  */
 export function drawAtlasFrame(
   ctx: CanvasRenderingContext2D,
@@ -422,30 +513,51 @@ export function drawAtlasFrame(
   // Align the atlas cell so its ground baseline (`y = 136/150` = anchor.y) sits cleanly on `anchorY`
   const drawX = -params.widthPx * 0.5;
   const drawY = -params.heightPx * atlas.layout.anchor.y;
-  ctx.drawImage(
-    atlas.canvas,
-    rect.x,
-    rect.y,
-    rect.w,
-    rect.h,
-    drawX,
-    drawY,
-    params.widthPx,
-    params.heightPx,
-  );
+  const pageCanvas = atlas.pages[rect.pageIndex] ?? atlas.canvas;
+
+  if (pageCanvas && pageCanvas.width > 0 && pageCanvas.height > 0) {
+    ctx.drawImage(
+      pageCanvas,
+      rect.x,
+      rect.y,
+      rect.w,
+      rect.h,
+      drawX,
+      drawY,
+      params.widthPx,
+      params.heightPx,
+    );
+  } else {
+    // Guaranteed zero-blank fallback directly via Path2D
+    const fallbackFrame = atlas.frames[safeIdx];
+    if (fallbackFrame) {
+      ctx.translate(drawX, drawY);
+      ctx.scale(
+        params.widthPx / atlas.layout.viewWidth,
+        params.heightPx / atlas.layout.viewHeight,
+      );
+      drawBakedFrameLayers(
+        ctx,
+        fallbackFrame,
+        atlas.palette,
+        atlas.includeShadow,
+        atlas.includeProp,
+      );
+    }
+  }
   ctx.restore();
 }
 
 /**
- * Bounded LRU cache for compiled HiDPI sprite atlases so switching between
- * Walk, Run, Jump, Float, Yarn Ball, Stealth, Sleep, and Actions is instant (0ms re-compile).
+ * Bounded LRU cache for compiled HiDPI multi-page sprite atlases so switching between
+ * Walk, Run, Jump, Float, Yarn Ball, Stealth, Sleep, Page-Builder, and Reactions is instant.
  */
 export class VectorSpriteAtlasCache {
   private readonly maxEntries: number;
   private readonly cache = new Map<string, CompiledSpriteAtlas>();
 
-  constructor(maxEntries = 20) {
-    this.maxEntries = Math.max(4, maxEntries);
+  constructor(maxEntries = 28) {
+    this.maxEntries = Math.max(6, maxEntries);
   }
 
   has(clip: BakedAnimationClip, options?: AtlasCompileOptions): boolean {
@@ -490,8 +602,10 @@ export class VectorSpriteAtlasCache {
       if (oldestKey !== undefined) {
         const evicted = this.cache.get(oldestKey);
         if (evicted) {
-          evicted.canvas.width = 0;
-          evicted.canvas.height = 0;
+          for (const p of evicted.pages) {
+            p.width = 0;
+            p.height = 0;
+          }
         }
         this.cache.delete(oldestKey);
       }
@@ -501,8 +615,10 @@ export class VectorSpriteAtlasCache {
 
   clear(): void {
     for (const entry of this.cache.values()) {
-      entry.canvas.width = 0;
-      entry.canvas.height = 0;
+      for (const p of entry.pages) {
+        p.width = 0;
+        p.height = 0;
+      }
     }
     this.cache.clear();
   }
@@ -537,6 +653,7 @@ export function exportClipAsPixiAtlas(
     logicalCellWidth: 240,
     dpr: options?.dpr ?? 2,
     paddingPx: 4,
+    maxPageDimPx: 4096,
     includeShadow: !options?.hideShadow,
     coatColor: options?.coatColor,
   });

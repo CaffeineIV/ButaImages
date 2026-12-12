@@ -15,7 +15,11 @@ import type {
   BakedClipPalette,
   BakedVectorFrame,
 } from './animationSetBaker';
-import { DEFAULT_EYELESS_CAT_PALETTE, deriveInkFromCoatHex } from './animationSetBaker';
+import {
+  DEFAULT_EYELESS_CAT_PALETTE,
+  deriveInkFromCoatHex,
+  deriveShadeFromCoatHex,
+} from './animationSetBaker';
 import { MATCHED_IDLE_LOADER_VIEWBOX } from './loaderCatFrame0';
 import type { LocomotionAnimationSet } from '../data/mascotSets/runningSet';
 
@@ -1015,10 +1019,16 @@ export function resolveEffectivePalette(
   coatColor: string | null | undefined,
 ): BakedClipPalette {
   const base = basePalette ?? DEFAULT_EYELESS_CAT_PALETTE;
-  if (!coatColor) return { ...base };
+  if (!coatColor) {
+    return {
+      ...base,
+      shade: base.shade ?? deriveShadeFromCoatHex(base.coat),
+    };
+  }
   return {
     ...base,
     coat: coatColor,
+    shade: deriveShadeFromCoatHex(coatColor),
     ink: deriveInkFromCoatHex(coatColor),
   };
 }

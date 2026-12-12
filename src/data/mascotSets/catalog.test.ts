@@ -18,8 +18,8 @@ import {
 } from './catalog';
 import { ALL_LOCOMOTION_CLIPS } from './runningSet';
 
-test('hero manifest covers all 62 baked Eyeless Cat clips across 8 families with intact hero vectors', () => {
-  assert.equal(MASCOT_CLIP_SUMMARIES.length, 62);
+test('hero manifest covers all 71 baked Eyeless Cat clips across 8 families with intact hero vectors', () => {
+  assert.equal(MASCOT_CLIP_SUMMARIES.length, 71);
 
   const groupedTotal =
     IDLE_SET_SUMMARIES.length +
@@ -144,10 +144,11 @@ test('lazy clip loaders hydrate core locomotion sets and all new CaffeineIV/myC4
   assert.equal(idlePointing.role, 'loop');
   assert.equal(floatPointing.frames.length, 16);
   assert.equal(floatPointing.role, 'loop');
-  assert.equal(walkFrontSmall.frames.length, 16);
+  assert.equal(walkFrontSmall.frames.length, 32);
+  assert.equal(walkFrontSmall.fps, 60);
   assert.equal(walkFrontSmall.role, 'loop');
   assert.equal(walkFrontSmall.setId, 'floating');
-  // Verify Float Walk (Front) paws hover cleanly airborne above y=136 floor across all 16 frames
+  // Verify Float Walk (Front) paws hover cleanly airborne above y=136 floor across all 32 frames
   for (const fr of walkFrontSmall.frames) {
     const ys = (fr.ink.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number).filter((_, i) => i % 2 === 1);
     const maxY = Math.max(...ys);
@@ -179,30 +180,82 @@ test('lazy clip loaders hydrate core locomotion sets and all new CaffeineIV/myC4
     'Expected relieving poseHolds on cat-stretching for High-Arch and Deep Front-Bow poses',
   );
 
-  // Verify the 6 expressive 30fps emote & dance clips load cleanly at 30fps with expected frame counts
-  const [crying, annoyed, laughing, confused, happyHappy, nyaDance] = await Promise.all([
+  // Verify the 6 upgraded 60fps emote & dance clips plus all 9 new Nano Banana 3 clips load cleanly at 60fps
+  const [
+    crying,
+    annoyed,
+    laughing,
+    confused,
+    happyHappy,
+    nyaDance,
+    pageBuilder,
+    pageBuilderWrench,
+    pageBuilderScrewdriver,
+    pageBuilderSaw,
+    celebrate,
+    dizzy,
+    sleepyYawn,
+    peekABoo,
+    proudApplause,
+  ] = await Promise.all([
     loadMascotClip('cat-crying'),
     loadMascotClip('cat-annoyed'),
     loadMascotClip('cat-laughing'),
     loadMascotClip('cat-confused-meow'),
     loadMascotClip('cat-happy-happy'),
     loadMascotClip('cat-nya-dance'),
+    loadMascotClip('cat-page-builder'),
+    loadMascotClip('cat-page-builder-wrench'),
+    loadMascotClip('cat-page-builder-screwdriver'),
+    loadMascotClip('cat-page-builder-saw'),
+    loadMascotClip('cat-celebrate'),
+    loadMascotClip('cat-dizzy'),
+    loadMascotClip('cat-sleepy-yawn'),
+    loadMascotClip('cat-peek-a-boo'),
+    loadMascotClip('cat-proud-applause'),
   ]);
   const expectedCounts = new Map([
-    [crying.id, 30],
-    [annoyed.id, 48],
-    [laughing.id, 48],
-    [confused.id, 48],
-    [happyHappy.id, 30],
-    [nyaDance.id, 30],
+    [crying.id, 114],
+    [annoyed.id, 108],
+    [laughing.id, 108],
+    [confused.id, 114],
+    [happyHappy.id, 60],
+    [nyaDance.id, 60],
+    [pageBuilder.id, 114],
+    [pageBuilderWrench.id, 114],
+    [pageBuilderScrewdriver.id, 114],
+    [pageBuilderSaw.id, 120],
+    [celebrate.id, 108],
+    [dizzy.id, 120],
+    [sleepyYawn.id, 132],
+    [peekABoo.id, 132],
+    [proudApplause.id, 114],
   ]);
-  for (const emoteClip of [crying, annoyed, laughing, confused, happyHappy, nyaDance]) {
+  for (const clip60 of [
+    crying,
+    annoyed,
+    laughing,
+    confused,
+    happyHappy,
+    nyaDance,
+    pageBuilder,
+    pageBuilderWrench,
+    pageBuilderScrewdriver,
+    pageBuilderSaw,
+    celebrate,
+    dizzy,
+    sleepyYawn,
+    peekABoo,
+    proudApplause,
+  ]) {
     assert.equal(
-      emoteClip.frames.length,
-      expectedCounts.get(emoteClip.id),
-      `Expected ${expectedCounts.get(emoteClip.id)} frames for ${emoteClip.id}`,
+      clip60.frames.length,
+      expectedCounts.get(clip60.id),
+      `Expected ${expectedCounts.get(clip60.id)} frames for ${clip60.id}`,
     );
-    assert.equal(emoteClip.fps, 30, `Expected 30 fps for ${emoteClip.id}`);
+    assert.equal(clip60.fps, 60, `Expected 60 fps for ${clip60.id}`);
+  }
+  for (const emoteClip of [crying, annoyed, laughing, confused, happyHappy, nyaDance]) {
     assert.ok(emoteClip.palette.prop, `Expected expressive accent prop color on ${emoteClip.id}`);
   }
 

@@ -1,6 +1,7 @@
 import { memo } from 'react';
 import {
   deriveInkFromCoatHex,
+  deriveShadeFromCoatHex,
   type BakedClipPalette,
   type BakedVectorFrame,
 } from '../engine/animationSetBaker';
@@ -16,7 +17,7 @@ interface BakedCatFrameSvgProps {
 }
 
 /**
- * Ultra-fast pure-SVG renderer for a baked 5-layer Ink-First Cel vector frame.
+ * Ultra-fast pure-SVG renderer for a baked Ink-First Cel vector frame (with optional locked shade).
  * Zero raster images, infinite sharpness at any scale, instant coat recoloring.
  */
 export const BakedCatFrameSvg = memo(function BakedCatFrameSvg({
@@ -32,6 +33,9 @@ export const BakedCatFrameSvg = memo(function BakedCatFrameSvg({
 
   const coatFill = coatColor || palette.coat;
   const inkFill = coatColor ? deriveInkFromCoatHex(coatColor) : palette.ink;
+  const shadeFill = coatColor
+    ? deriveShadeFromCoatHex(coatColor)
+    : (palette.shade ?? deriveShadeFromCoatHex(coatFill));
 
   return (
     <svg
@@ -53,6 +57,7 @@ export const BakedCatFrameSvg = memo(function BakedCatFrameSvg({
       )}
       {frame.ink && <path d={frame.ink} fill={inkFill} fillRule="evenodd" />}
       {frame.coat && <path d={frame.coat} fill={coatFill} fillRule="evenodd" />}
+      {frame.shade && <path d={frame.shade} fill={shadeFill} fillRule="evenodd" />}
       {frame.belly && <path d={frame.belly} fill={palette.belly} fillRule="evenodd" />}
       {frame.ear && <path d={frame.ear} fill={palette.ear} fillRule="evenodd" />}
       {frame.prop && (

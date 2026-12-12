@@ -26,6 +26,12 @@ export const CAT_SFX_KINDS = [
   'nya',
   'meow-soft',
   'meow-roll',
+  'mallet-tap',
+  'celebrate',
+  'dizzy',
+  'yawn',
+  'peek',
+  'applause',
 ] as const;
 
 export type CatSfxKind = (typeof CAT_SFX_KINDS)[number];
@@ -60,6 +66,18 @@ export function mapMascotActionToSfx(action: string): CatSfxKind {
       return 'happy';
     case 'nya-dance':
       return 'nya';
+    case 'page-builder':
+      return 'mallet-tap';
+    case 'celebrate':
+      return 'celebrate';
+    case 'dizzy':
+      return 'dizzy';
+    case 'sleepy-yawn':
+      return 'yawn';
+    case 'peek-a-boo':
+      return 'peek';
+    case 'proud-applause':
+      return 'applause';
     case 'float':
     case 'float-front':
     case 'float-walk-front':
@@ -793,6 +811,139 @@ class CatSfxEngine {
           attackSec: 0.02,
           durSec: 0.24,
           peakGain: 0.19,
+        });
+        break;
+      }
+
+      case 'mallet-tap': {
+        // Tactile warm wooden mallet tap (short percussive pop + bright wood chime)
+        this.playSoftTone(ctx, dest, {
+          type: 'triangle',
+          freqStart: 320,
+          freqEnd: 165,
+          startTime: t0,
+          attackSec: 0.004,
+          durSec: 0.065,
+          peakGain: 0.25,
+        });
+        this.playSoftTone(ctx, dest, {
+          type: 'sine',
+          freqStart: 880,
+          freqEnd: 660,
+          startTime: t0 + 0.008,
+          attackSec: 0.005,
+          durSec: 0.055,
+          peakGain: 0.12,
+        });
+        break;
+      }
+
+      case 'celebrate': {
+        // Sparkling upward milestone fanfare (C5 -> E5 -> G5 -> B5 -> C6)
+        const fanfare = [523.25, 659.25, 783.99, 987.77, 1046.5];
+        fanfare.forEach((freq, idx) => {
+          this.playSoftTone(ctx, dest, {
+            type: 'sine',
+            freqStart: freq,
+            startTime: t0 + idx * 0.055,
+            attackSec: 0.008,
+            durSec: 0.13,
+            peakGain: idx === fanfare.length - 1 ? 0.22 : 0.16,
+          });
+        });
+        break;
+      }
+
+      case 'dizzy': {
+        // Playful soft wobbling sine spiral (G5 -> E5 -> F5 -> D5)
+        const wobble = [783.99, 659.25, 698.46, 587.33];
+        wobble.forEach((freq, idx) => {
+          this.playSoftTone(ctx, dest, {
+            type: 'sine',
+            freqStart: freq,
+            freqEnd: freq * 0.92,
+            startTime: t0 + idx * 0.07,
+            attackSec: 0.012,
+            durSec: 0.09,
+            peakGain: 0.16,
+          });
+        });
+        break;
+      }
+
+      case 'yawn': {
+        // Soft descending cozy stretch sigh (E5 -> B4 -> G4)
+        this.playSoftTone(ctx, dest, {
+          type: 'sine',
+          freqStart: 587.33,
+          freqEnd: 349.23,
+          startTime: t0,
+          attackSec: 0.045,
+          durSec: 0.36,
+          peakGain: 0.17,
+        });
+        this.playSoftTone(ctx, dest, {
+          type: 'triangle',
+          freqStart: 392,
+          freqEnd: 261.63,
+          startTime: t0 + 0.05,
+          attackSec: 0.045,
+          durSec: 0.32,
+          peakGain: 0.08,
+        });
+        break;
+      }
+
+      case 'peek': {
+        // Quick playful peek-a-boo double-chirp (F5 -> C6)
+        this.playSoftTone(ctx, dest, {
+          type: 'sine',
+          freqStart: 698.46,
+          freqEnd: 880,
+          startTime: t0,
+          attackSec: 0.008,
+          durSec: 0.08,
+          peakGain: 0.18,
+        });
+        this.playSoftTone(ctx, dest, {
+          type: 'sine',
+          freqStart: 987.77,
+          freqEnd: 1174.66,
+          startTime: t0 + 0.075,
+          attackSec: 0.008,
+          durSec: 0.11,
+          peakGain: 0.19,
+        });
+        break;
+      }
+
+      case 'applause': {
+        // Gentle rhythmic three-clap soft paw pat + warm satisfied chime
+        for (let c = 0; c < 3; c++) {
+          const noise = ctx.createBufferSource();
+          noise.buffer = this.getNoiseBuffer(ctx);
+          const bp = ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.setValueAtTime(1600 + c * 140, t0 + c * 0.095);
+          bp.Q.setValueAtTime(1.6, t0 + c * 0.095);
+          const nGain = ctx.createGain();
+          nGain.gain.setValueAtTime(0.0001, t0 + c * 0.095);
+          nGain.gain.linearRampToValueAtTime(0.2, t0 + c * 0.095 + 0.01);
+          nGain.gain.exponentialRampToValueAtTime(0.0001, t0 + c * 0.095 + 0.065);
+          noise.connect(bp);
+          bp.connect(nGain);
+          nGain.connect(dest);
+          noise.start(t0 + c * 0.095);
+          noise.stop(t0 + c * 0.095 + 0.08);
+        }
+        this.playSoftTone(ctx, dest, {
+          type: 'sine',
+          freqStart: 659.25,
+          freqEnd: 783.99,
+          startTime: t0 + 0.04,
+          attackSec: 0.012,
+          durSec: 0.16,
+          peakGain: 0.14,
         });
         break;
       }

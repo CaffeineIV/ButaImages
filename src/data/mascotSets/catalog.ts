@@ -138,11 +138,20 @@ const CLIP_IMPORTERS: Record<string, () => Promise<{ default: unknown }>> = {
   'cat-happy-happy': () => import('./happyHappy.json'),
   'cat-nya-dance': () => import('./nyaDance.json'),
 
-  // Expressive 30fps Emotes (4 clips in idle group)
+  // Expressive 60fps Emotes & New Animations
   'cat-crying': () => import('./crying.json'),
   'cat-annoyed': () => import('./annoyed.json'),
   'cat-laughing': () => import('./laughing.json'),
   'cat-confused-meow': () => import('./confusedMeow.json'),
+  'cat-page-builder': () => import('./pageBuilder.json'),
+  'cat-page-builder-wrench': () => import('./pageBuilderWrench.json'),
+  'cat-page-builder-screwdriver': () => import('./pageBuilderScrewdriver.json'),
+  'cat-page-builder-saw': () => import('./pageBuilderSaw.json'),
+  'cat-celebrate': () => import('./celebrate.json'),
+  'cat-dizzy': () => import('./dizzy.json'),
+  'cat-sleepy-yawn': () => import('./sleepyYawn.json'),
+  'cat-peek-a-boo': () => import('./peekABoo.json'),
+  'cat-proud-applause': () => import('./proudApplause.json'),
 };
 
 export const ACTION_CLIP_IDS: Record<
@@ -341,6 +350,7 @@ export function computeClipByteSize(clip: BakedAnimationClip): number {
     bytes +=
       f.ink.length +
       f.coat.length +
+      (f.shade?.length ?? 0) +
       (f.belly?.length ?? 0) +
       (f.ear?.length ?? 0) +
       (f.prop?.length ?? 0) +

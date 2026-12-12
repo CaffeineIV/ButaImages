@@ -14,6 +14,7 @@
  */
 
 import type { BakedAnimationClip } from '../../engine/animationSetBaker';
+import { evaluateMicroBridgeTransform } from '../../engine/smoothCurveEngine';
 import {
   IDLE_LOADER_CLIP_ID,
   isFloatAnimation,
@@ -238,6 +239,9 @@ export function createInitialMascotControllerState(
     cruiseAltitudePx: def.hoverLiftPx ?? 74,
     hoverHoldMs: 0,
     vfxCooldownMs: 0,
+    bridgePhase: 'none',
+    bridgeElapsedMs: 0,
+    bridgeDurationMs: 0,
     lastVfxEvents: [],
     elapsedMs: 0,
   };
@@ -786,6 +790,10 @@ function startTemporaryOrReactionNow(
           ? 1
           : -1
         : state.elasticTurnDir,
+    // 6-frame (~95ms @ 60fps) Anticipation Wind-Up micro-bridge into expressive actions & reactions!
+    bridgePhase: 'windup',
+    bridgeElapsedMs: 0,
+    bridgeDurationMs: 95,
     lastVfxEvents: events,
   };
 }
@@ -936,7 +944,12 @@ function computeStepLiftPx(
       currentAnimation === 'laughing' ||
       currentAnimation === 'confused' ||
       currentAnimation === 'happy-happy' ||
-      currentAnimation === 'nya-dance'
+      currentAnimation === 'nya-dance' ||
+      currentAnimation === 'celebrate' ||
+      currentAnimation === 'dizzy' ||
+      currentAnimation === 'sleepy-yawn' ||
+      currentAnimation === 'peek-a-boo' ||
+      currentAnimation === 'proud-applause'
     ) {
       return Math.max(36, baseAirLift + airborneHoverBob);
     }
@@ -1002,6 +1015,22 @@ export function stepMascotController(
       idleScaleX = 1 + wave * 0.08;
       idleScaleY = 1 - wave * 0.05;
     }
+    let nextIdleBridgePhase = state.bridgePhase;
+    let nextIdleBridgeElapsed = state.bridgeElapsedMs;
+    let nextIdleBridgeDuration = state.bridgeDurationMs;
+    if (nextIdleBridgePhase !== 'none' && nextIdleBridgeDuration > 0) {
+      nextIdleBridgeElapsed += safeDt;
+      const bt = clamp(nextIdleBridgeElapsed / nextIdleBridgeDuration, 0, 1);
+      const bxf = evaluateMicroBridgeTransform(nextIdleBridgePhase, bt, state.facing);
+      idleScaleX *= bxf.scaleX;
+      idleScaleY *= bxf.scaleY;
+      idleSkew += bxf.skewDeg;
+      if (nextIdleBridgeElapsed >= nextIdleBridgeDuration) {
+        nextIdleBridgePhase = 'none';
+        nextIdleBridgeElapsed = 0;
+        nextIdleBridgeDuration = 0;
+      }
+    }
     return {
       ...state,
       liftPx: 0,
@@ -1012,6 +1041,9 @@ export function stepMascotController(
       bodyScaleX: idleScaleX,
       bodyScaleY: idleScaleY,
       elasticTurnMs: nextElasticMs,
+      bridgePhase: nextIdleBridgePhase,
+      bridgeElapsedMs: nextIdleBridgeElapsed,
+      bridgeDurationMs: nextIdleBridgeDuration,
       yarnHopArc: null,
       flightCurve: null,
       lastVfxEvents: [],
@@ -1067,6 +1099,22 @@ export function stepMascotController(
   }
   let elasticTurnMs = Math.max(0, state.elasticTurnMs - safeDt);
   let elasticTurnDir = state.elasticTurnDir;
+  let bridgePhase = state.bridgePhase;
+  let bridgeElapsedMs = state.bridgeElapsedMs;
+  let bridgeDurationMs = state.bridgeDurationMs;
+  if (bridgePhase !== 'none' && bridgeDurationMs > 0) {
+    bridgeElapsedMs += safeDt;
+    const bt = clamp(bridgeElapsedMs / bridgeDurationMs, 0, 1);
+    const bxf = evaluateMicroBridgeTransform(bridgePhase, bt, facing);
+    bodyScaleX *= bxf.scaleX;
+    bodyScaleY *= bxf.scaleY;
+    skewDeg += bxf.skewDeg;
+    if (bridgeElapsedMs >= bridgeDurationMs) {
+      bridgePhase = 'none';
+      bridgeElapsedMs = 0;
+      bridgeDurationMs = 0;
+    }
+  }
   let yarnCycleCount = state.yarnCycleCount;
   let yarnHopArc = state.yarnHopArc;
   let flightCurve = state.flightCurve;
@@ -2201,6 +2249,10 @@ export function stepMascotController(
         bodyScaleY: 1,
         elasticTurnMs: flippedFromStep || currentDef.flipsOnComplete ? 160 : 0,
         elasticTurnDir: finalFacing === 'right' ? 1 : -1,
+        // 8-frame (~130ms @ 60fps) damped spring settling micro-bridge back into Idle/persistent loop!
+        bridgePhase: 'settle',
+        bridgeElapsedMs: 0,
+        bridgeDurationMs: 130,
         yarnCycleCount: 0,
         yarnHopArc: null,
         flightCurve: null,
@@ -2241,6 +2293,9 @@ export function stepMascotController(
       bodyScaleY,
       elasticTurnMs,
       elasticTurnDir,
+      bridgePhase,
+      bridgeElapsedMs,
+      bridgeDurationMs,
       yarnCycleCount,
       yarnHopArc,
       flightCurve,
@@ -2302,6 +2357,33 @@ export function stepMascotController(
         });
       }
     }
+
+    // In persistent Page Builder mode, rotate smoothly across all 4 builder tool variations!
+    if (
+      state.currentAnimation === 'page-builder' &&
+      wholeSteps > 0 &&
+      offset + wholeSteps >= loopLen
+    ) {
+      const builderSequence: ReadonlyArray<{ clipId: string; label: string }> = [
+        { clipId: 'cat-page-builder', label: 'Page Builder · Hammer' },
+        { clipId: 'cat-page-builder-wrench', label: 'Page Builder · Wrench' },
+        { clipId: 'cat-page-builder-screwdriver', label: 'Page Builder · Screwdriver' },
+        { clipId: 'cat-page-builder-saw', label: 'Page Builder · Saw' },
+      ];
+      const curIdx = Math.max(
+        0,
+        builderSequence.findIndex((entry) => entry.clipId === activeClipId),
+      );
+      for (let step = 1; step <= builderSequence.length; step++) {
+        const candidate = builderSequence[(curIdx + step) % builderSequence.length];
+        if (options.clips[candidate.clipId]) {
+          activeClipId = candidate.clipId;
+          statusLabel = candidate.label;
+          nextIdx = 0;
+          break;
+        }
+      }
+    }
   }
 
   return {
@@ -2325,6 +2407,9 @@ export function stepMascotController(
     bodyScaleY,
     elasticTurnMs,
     elasticTurnDir,
+    bridgePhase,
+    bridgeElapsedMs,
+    bridgeDurationMs,
     yarnCycleCount,
     yarnHopArc,
     flightCurve,
@@ -2397,4 +2482,26 @@ export function pickMascotClickResponse(
   const groundedPick = GROUNDED_CLICK_CYCLE[Math.abs(clickIndex) % GROUNDED_CLICK_CYCLE.length];
   return { kind: 'action', action: groundedPick };
 }
+
+/**
+ * Pure rapid-click overload detector: returns true when the user has clicked the mascot
+ * at least `threshold` times (default 5) within `windowMs` (default 1500ms), triggering
+ * the Dizzy / Overload Wobble animation.
+ */
+export function shouldTriggerDizzyOverload(
+  recentClickTimestampsMs: readonly number[],
+  nowMs: number,
+  windowMs = 1500,
+  threshold = 5,
+): boolean {
+  let count = 0;
+  const cutoff = nowMs - windowMs;
+  for (let i = 0; i < recentClickTimestampsMs.length; i++) {
+    if (recentClickTimestampsMs[i] >= cutoff && recentClickTimestampsMs[i] <= nowMs) {
+      count++;
+    }
+  }
+  return count >= threshold;
+}
+
 

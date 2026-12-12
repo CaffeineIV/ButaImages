@@ -44,6 +44,7 @@ import {
   createInitialMascotControllerState,
   evaluateFlightBezier,
   pickMascotClickResponse,
+  shouldTriggerDizzyOverload,
   stepMascotController,
 } from './mascot/MascotController';
 import {
@@ -94,6 +95,7 @@ const PERSISTENT_MODES: Array<{
   { id: 'yarn-ball', label: 'Yarn Ball', testId: 'mascot-yarn-btn' },
   { id: 'stealth', label: 'Stealth', testId: 'mascot-stealth-btn' },
   { id: 'sleep', label: 'Sleep', testId: 'mascot-sleep-btn' },
+  { id: 'page-builder', label: 'Page Builder', testId: 'mascot-page-builder-btn' },
 ];
 
 const QUICK_ACTIONS: Array<{
@@ -122,6 +124,11 @@ const QUICK_ACTIONS: Array<{
   { id: 'confused', label: 'Confused', category: 'temporary', testId: 'mascot-action-confused' },
   { id: 'happy-happy', label: 'Happy Happy', category: 'temporary', testId: 'mascot-action-happy-happy' },
   { id: 'nya-dance', label: 'Nya Dance', category: 'temporary', testId: 'mascot-action-nya-dance' },
+  { id: 'celebrate', label: 'Celebrate', category: 'reaction', testId: 'mascot-action-celebrate' },
+  { id: 'dizzy', label: 'Dizzy', category: 'reaction', testId: 'mascot-action-dizzy' },
+  { id: 'sleepy-yawn', label: 'Sleepy Yawn', category: 'reaction', testId: 'mascot-action-sleepy-yawn' },
+  { id: 'peek-a-boo', label: 'Peek-a-Boo', category: 'reaction', testId: 'mascot-action-peek-a-boo' },
+  { id: 'proud-applause', label: 'Proud Clap', category: 'reaction', testId: 'mascot-action-proud-applause' },
 ];
 
 const FLOOR_BOTTOM_MARGIN_PX = 26;
@@ -385,10 +392,11 @@ export const RunningMascotStage = memo(function RunningMascotStage({
 
   const commandSeqRef = useRef(0);
   const clickCountRef = useRef(0);
+  const recentClickTimesRef = useRef<number[]>([]);
   const clipTuningMapRef = useRef(clipTuningMap);
   clipTuningMapRef.current = clipTuningMap;
 
-  if (!atlasCacheRef.current) atlasCacheRef.current = new VectorSpriteAtlasCache(20);
+  if (!atlasCacheRef.current) atlasCacheRef.current = new VectorSpriteAtlasCache(28);
   if (!vfxRef.current) vfxRef.current = new SakugaVfxEngine();
 
   // Build tuned clips map lazily for loaded clips
@@ -1168,6 +1176,17 @@ export const RunningMascotStage = memo(function RunningMascotStage({
       handleSetPersistent('walk');
       return;
     }
+    const nowMs = performance.now();
+    const recent = recentClickTimesRef.current.filter((ts) => nowMs - ts <= 1500);
+    recent.push(nowMs);
+    recentClickTimesRef.current = recent;
+
+    if (shouldTriggerDizzyOverload(recent, nowMs, 1500, 5)) {
+      recentClickTimesRef.current = [];
+      handleTriggerAction('dizzy', false);
+      return;
+    }
+
     const resp = pickMascotClickResponse(controllerRef.current, clickCountRef.current++);
     if (resp.kind === 'fly-away') {
       catSfxEngine.play('float');

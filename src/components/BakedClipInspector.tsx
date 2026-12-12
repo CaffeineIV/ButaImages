@@ -102,16 +102,36 @@ const InspectorPreviewPlayer = memo(function InspectorPreviewPlayer({
     setPlaySlot(0);
   }, [clip.id, playableIndices.length]);
 
+  const playSlotRef = useRef(0);
+  playSlotRef.current = playSlot;
+
   useEffect(() => {
     if (!isLooping || !isInViewport || playableIndices.length <= 1) return;
-    const currentFrameIdx = playableIndices[playSlot % playableIndices.length] ?? 0;
-    const holdMul = getPoseHoldRateMul(clip, currentFrameIdx);
-    const msPerFrame = Math.max(12, Math.round(1000 / Math.max(1, effectiveFps * holdMul)));
-    const id = window.setTimeout(() => {
-      setPlaySlot((prev) => (prev + 1) % playableIndices.length);
-    }, msPerFrame);
-    return () => window.clearTimeout(id);
-  }, [isLooping, isInViewport, playableIndices, playSlot, clip, effectiveFps]);
+    let rafId = 0;
+    let lastTime = performance.now();
+    let accumFrames = 0;
+
+    const tick = (now: number) => {
+      const dtSec = Math.min(0.08, Math.max(0, (now - lastTime) / 1000));
+      lastTime = now;
+      const curSlot = playSlotRef.current % playableIndices.length;
+      const currentFrameIdx = playableIndices[curSlot] ?? 0;
+      const holdMul = getPoseHoldRateMul(clip, currentFrameIdx);
+      const stepRate = Math.max(1, effectiveFps * holdMul);
+      accumFrames += dtSec * stepRate;
+      if (accumFrames >= 1) {
+        const steps = Math.floor(accumFrames);
+        accumFrames -= steps;
+        const nextSlot = (curSlot + steps) % playableIndices.length;
+        playSlotRef.current = nextSlot;
+        setPlaySlot(nextSlot);
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isLooping, isInViewport, playableIndices, clip, effectiveFps]);
 
   const shownIdx = isLooping
     ? (playableIndices[playSlot % playableIndices.length] ?? 0)

@@ -15,6 +15,7 @@
  */
 
 import type { BakedVectorFrame } from '../../src/engine/animationSetBaker';
+import { ringsToSmoothCubicSvgPath } from '../../src/engine/smoothCurveEngine';
 
 export interface Vec2 {
   x: number;
@@ -289,14 +290,11 @@ function simplifyRing(ring: Vec2[], tol = 0.22): Vec2[] {
 }
 
 export function ringsToSvgPath(rings: Vec2[][], simplifyTol = 0.2): string {
-  return rings
-    .map((ring) => {
-      const s = simplifyTol > 0 ? simplifyRing(ring, simplifyTol) : dedupeRing(ring);
-      if (s.length < 3) return '';
-      return s.map((p, idx) => `${idx === 0 ? 'M' : 'L'}${fmt(p.x)} ${fmt(p.y)}`).join(' ') + 'Z';
-    })
-    .filter(Boolean)
-    .join(' ');
+  return ringsToSmoothCubicSvgPath(rings, {
+    simplifyTol: Math.max(0.16, simplifyTol),
+    cornerAngleDeg: 38,
+    tension: 0.26,
+  });
 }
 
 // ---------------------------------------------------------------------------

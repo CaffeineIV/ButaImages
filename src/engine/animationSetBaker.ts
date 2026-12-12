@@ -22,6 +22,8 @@ export interface BakedVectorFrame {
   ink: string;
   /** Primary coat interior fill path (sits over ink) */
   coat: string;
+  /** Optional temporally-locked two-tone cel-shade path (sits softly over coat, under belly) */
+  shade?: string;
   /** White chest/belly interior patch path */
   belly?: string;
   /** Subtle inner-ear accent path */
@@ -35,6 +37,8 @@ export interface BakedVectorFrame {
 export interface BakedClipPalette {
   ink: string;
   coat: string;
+  /** Subtle locked two-tone cel-shading tone harmonized with coat */
+  shade?: string;
   belly: string;
   ear: string;
   shadow: string;
@@ -150,6 +154,7 @@ interface RGB {
 export const DEFAULT_EYELESS_CAT_PALETTE: BakedClipPalette = {
   ink: '#212736',
   coat: '#3B4254',
+  shade: '#2F3647',
   belly: '#F1F4F8',
   ear: '#7D7586',
   shadow: '#C8CEDE',
@@ -183,6 +188,16 @@ export function deriveInkFromCoatHex(coatHex: string): string {
   const r = Math.round(((num >> 16) & 255) * 0.56);
   const g = Math.round(((num >> 8) & 255) * 0.58);
   const b = Math.round((num & 255) * 0.62);
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`.toUpperCase();
+}
+
+export function deriveShadeFromCoatHex(coatHex: string): string {
+  const clean = coatHex.replace('#', '').trim();
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return DEFAULT_EYELESS_CAT_PALETTE.shade ?? '#2F3647';
+  const num = parseInt(clean, 16);
+  const r = Math.round(((num >> 16) & 255) * 0.8);
+  const g = Math.round(((num >> 8) & 255) * 0.82);
+  const b = Math.round((num & 255) * 0.85);
   return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`.toUpperCase();
 }
 
@@ -1436,7 +1451,7 @@ function polygonToBezierPath(
   return `${d}Z`;
 }
 
-function maskToSvgPath(
+export function maskToSvgPath(
   mask: Uint8Array,
   width: number,
   height: number,
@@ -1784,6 +1799,9 @@ export function buildStandaloneBakedClipSvg(
 
   const coatHex = options?.coatColor || clip.palette.coat;
   const inkHex = options?.coatColor ? deriveInkFromCoatHex(options.coatColor) : clip.palette.ink;
+  const shadeHex = options?.coatColor
+    ? deriveShadeFromCoatHex(options.coatColor)
+    : (clip.palette.shade ?? deriveShadeFromCoatHex(coatHex));
 
   const framePct = 100 / n;
   const keyframeRules = frames
@@ -1815,6 +1833,7 @@ export function buildStandaloneBakedClipSvg(
       }
       if (f.ink) parts.push(`      <path d="${f.ink}" fill="${inkHex}" fill-rule="evenodd"/>`);
       if (f.coat) parts.push(`      <path d="${f.coat}" fill="${coatHex}" fill-rule="evenodd"/>`);
+      if (f.shade) parts.push(`      <path d="${f.shade}" fill="${shadeHex}" fill-rule="evenodd"/>`);
       if (f.belly) parts.push(`      <path d="${f.belly}" fill="${clip.palette.belly}" fill-rule="evenodd"/>`);
       if (f.ear) parts.push(`      <path d="${f.ear}" fill="${clip.palette.ear}" fill-rule="evenodd"/>`);
       if (f.prop) parts.push(`      <path d="${f.prop}" fill="${clip.palette.prop || '#C8704B'}" fill-rule="evenodd"/>`);
@@ -1852,6 +1871,9 @@ export function renderBakedFrameToSvgString(
   if (!f) return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${clip.viewBox}"></svg>`;
   const coatHex = options?.coatColor || clip.palette.coat;
   const inkHex = options?.coatColor ? deriveInkFromCoatHex(options.coatColor) : clip.palette.ink;
+  const shadeHex = options?.coatColor
+    ? deriveShadeFromCoatHex(options.coatColor)
+    : (clip.palette.shade ?? deriveShadeFromCoatHex(coatHex));
 
   const parts: string[] = [];
   if (f.sh && !options?.hideShadow) {
@@ -1861,6 +1883,7 @@ export function renderBakedFrameToSvgString(
   }
   if (f.ink) parts.push(`  <path id="ink-outline" d="${f.ink}" fill="${inkHex}" fill-rule="evenodd"/>`);
   if (f.coat) parts.push(`  <path id="primary-body" d="${f.coat}" fill="${coatHex}" fill-rule="evenodd"/>`);
+  if (f.shade) parts.push(`  <path id="rim-shade" d="${f.shade}" fill="${shadeHex}" fill-rule="evenodd"/>`);
   if (f.belly) parts.push(`  <path id="chest-belly" d="${f.belly}" fill="${clip.palette.belly}" fill-rule="evenodd"/>`);
   if (f.ear) parts.push(`  <path id="inner-ear" d="${f.ear}" fill="${clip.palette.ear}" fill-rule="evenodd"/>`);
   if (f.prop) parts.push(`  <path id="accent-prop" d="${f.prop}" fill="${clip.palette.prop || '#C8704B'}" fill-rule="evenodd"/>`);
@@ -1927,6 +1950,9 @@ export function exportClipAsVectorSpriteSheetSvg(
 
   const coatHex = options?.coatColor || clip.palette.coat;
   const inkHex = options?.coatColor ? deriveInkFromCoatHex(options.coatColor) : clip.palette.ink;
+  const shadeHex = options?.coatColor
+    ? deriveShadeFromCoatHex(options.coatColor)
+    : (clip.palette.shade ?? deriveShadeFromCoatHex(coatHex));
 
   const cellsSvg = frames
     .map((f, idx) => {
@@ -1943,6 +1969,7 @@ export function exportClipAsVectorSpriteSheetSvg(
       }
       if (f.ink) parts.push(`      <path d="${f.ink}" fill="${inkHex}" fill-rule="evenodd"/>`);
       if (f.coat) parts.push(`      <path d="${f.coat}" fill="${coatHex}" fill-rule="evenodd"/>`);
+      if (f.shade) parts.push(`      <path d="${f.shade}" fill="${shadeHex}" fill-rule="evenodd"/>`);
       if (f.belly) parts.push(`      <path d="${f.belly}" fill="${clip.palette.belly}" fill-rule="evenodd"/>`);
       if (f.ear) parts.push(`      <path d="${f.ear}" fill="${clip.palette.ear}" fill-rule="evenodd"/>`);
       if (f.prop) parts.push(`      <path d="${f.prop}" fill="${clip.palette.prop || '#C8704B'}" fill-rule="evenodd"/>`);

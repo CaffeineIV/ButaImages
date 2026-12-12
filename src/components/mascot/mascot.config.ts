@@ -152,6 +152,15 @@ export const MASCOT_ANIMATIONS: Readonly<Record<MascotAnimationName, MascotAnima
     interruptible: true,
     moveSpeedPx: 0,
   },
+  'page-builder': {
+    name: 'page-builder',
+    label: 'Page Builder',
+    category: 'persistent',
+    clipId: 'cat-page-builder',
+    priority: 2,
+    interruptible: true,
+    moveSpeedPx: 88,
+  },
 
   // ── TEMPORARY ONE-SHOT ACTIONS (return automatically to previous persistent state) ──
   jump: {
@@ -425,6 +434,51 @@ export const MASCOT_ANIMATIONS: Readonly<Record<MascotAnimationName, MascotAnima
     interruptible: true,
     moveSpeedPx: 0,
   },
+  celebrate: {
+    name: 'celebrate',
+    label: 'Celebration Cheer',
+    category: 'reaction',
+    clipId: 'cat-celebrate',
+    priority: 4,
+    interruptible: true,
+    moveSpeedPx: 0,
+  },
+  dizzy: {
+    name: 'dizzy',
+    label: 'Dizzy Wobble',
+    category: 'reaction',
+    clipId: 'cat-dizzy',
+    priority: 4,
+    interruptible: true,
+    moveSpeedPx: 0,
+  },
+  'sleepy-yawn': {
+    name: 'sleepy-yawn',
+    label: 'Sleepy Yawn & Stretch',
+    category: 'reaction',
+    clipId: 'cat-sleepy-yawn',
+    priority: 4,
+    interruptible: true,
+    moveSpeedPx: 0,
+  },
+  'peek-a-boo': {
+    name: 'peek-a-boo',
+    label: 'Peek-a-Boo Edge Curious',
+    category: 'reaction',
+    clipId: 'cat-peek-a-boo',
+    priority: 4,
+    interruptible: true,
+    moveSpeedPx: 0,
+  },
+  'proud-applause': {
+    name: 'proud-applause',
+    label: 'Proud Applause',
+    category: 'reaction',
+    clipId: 'cat-proud-applause',
+    priority: 4,
+    interruptible: true,
+    moveSpeedPx: 0,
+  },
 };
 
 export const PERSISTENT_ANIMATION_LIST: PersistentAnimationName[] = [
@@ -437,6 +491,7 @@ export const PERSISTENT_ANIMATION_LIST: PersistentAnimationName[] = [
   'studying',
   'stealth',
   'sleep',
+  'page-builder',
 ];
 
 export const TEMPORARY_ACTION_LIST: TemporaryActionName[] = [
@@ -471,6 +526,11 @@ export const REACTION_ANIMATION_LIST: ReactionAnimationName[] = [
   'startled-jump',
   'crying',
   'annoyed',
+  'celebrate',
+  'dizzy',
+  'sleepy-yawn',
+  'peek-a-boo',
+  'proud-applause',
 ];
 
 export function isFloatAnimation(name: MascotAnimationName): boolean {
@@ -541,13 +601,13 @@ export function resolvePersistentTransitionChain(
   // Switching between other floating persistent states (e.g. float-front <-> float-walk-front) is instant & airborne
   if (isFloatAnimation(from) && isFloatAnimation(to)) return [];
 
-  // Yarn ball enters/exits cleanly via Idle when coming from moving/sleeping/floating states
-  if (to === 'yarn-ball') {
-    if (isIdleLike(from)) return [];
+  // Yarn ball & Page Builder enter/exit cleanly via Idle when coming from moving/sleeping/floating states
+  if (to === 'yarn-ball' || to === 'page-builder') {
+    if (isIdleLike(from) || from === 'walk') return [];
     return resolvePersistentTransitionChain(from, 'idle');
   }
-  if (from === 'yarn-ball') {
-    if (to === 'idle' || to === 'idle-standing') return [];
+  if (from === 'yarn-ball' || from === 'page-builder') {
+    if (to === 'idle' || to === 'idle-standing' || to === 'walk') return [];
     return resolvePersistentTransitionChain('idle', to);
   }
 
@@ -828,12 +888,18 @@ export function resolveActionClipChain(
     curious: { startFrac: 0.0, endFrac: 1.0, count: 3, pingPong: false },
     purr: { startFrac: 0.0, endFrac: 1.0, count: 4, pingPong: false },
     study: { startFrac: 0.0, endFrac: 1.0, count: 3, pingPong: false },
-    crying: { startFrac: 0.0, endFrac: 1.0, count: 2, pingPong: false },
-    annoyed: { startFrac: 0.0, endFrac: 1.0, count: 2, pingPong: false },
-    laughing: { startFrac: 0.0, endFrac: 1.0, count: 2, pingPong: false },
-    confused: { startFrac: 0.0, endFrac: 1.0, count: 2, pingPong: false },
+    // Expressive Nano Banana 3 reactions: enter cleanly once, sustain the expressive peak, then settle once (~2.7s-3.3s total)
+    crying: { startFrac: 0.28, endFrac: 0.76, count: 2, pingPong: false },
+    annoyed: { startFrac: 0.28, endFrac: 0.76, count: 2, pingPong: false },
+    laughing: { startFrac: 0.25, endFrac: 0.74, count: 2, pingPong: false },
+    confused: { startFrac: 0.28, endFrac: 0.74, count: 2, pingPong: false },
     'happy-happy': { startFrac: 0.0, endFrac: 1.0, count: 2, pingPong: false },
     'nya-dance': { startFrac: 0.0, endFrac: 1.0, count: 2, pingPong: false },
+    celebrate: { startFrac: 0.22, endFrac: 0.76, count: 2, pingPong: false },
+    dizzy: { startFrac: 0.18, endFrac: 0.80, count: 2, pingPong: false },
+    'sleepy-yawn': { startFrac: 0.34, endFrac: 0.68, count: 1, pingPong: true },
+    'peek-a-boo': { startFrac: 0.30, endFrac: 0.78, count: 2, pingPong: false },
+    'proud-applause': { startFrac: 0.22, endFrac: 0.80, count: 2, pingPong: false },
   };
 
   const def = MASCOT_ANIMATIONS[action];

@@ -24,7 +24,8 @@ export type PersistentAnimationName =
   | 'yarn-ball'
   | 'studying'
   | 'stealth'
-  | 'sleep';
+  | 'sleep'
+  | 'page-builder';
 
 export type TemporaryActionName =
   | 'jump'
@@ -53,7 +54,16 @@ export type TemporaryActionName =
   | 'happy-happy'
   | 'nya-dance';
 
-export type ReactionAnimationName = 'sneeze-shake' | 'startled-jump' | 'crying' | 'annoyed';
+export type ReactionAnimationName =
+  | 'sneeze-shake'
+  | 'startled-jump'
+  | 'crying'
+  | 'annoyed'
+  | 'celebrate'
+  | 'dizzy'
+  | 'sleepy-yawn'
+  | 'peek-a-boo'
+  | 'proud-applause';
 
 export type MascotAnimationName =
   | PersistentAnimationName
@@ -251,6 +261,12 @@ export interface MascotControllerState {
   hoverHoldMs: number;
   /** Cooldown accumulator (ms) for rhythmic footstep / flight / yarn VFX */
   vfxCooldownMs: number;
+  /** Active anticipation/settling micro-bridge phase for elastic expression entry/exit */
+  bridgePhase: 'none' | 'windup' | 'settle';
+  /** Elapsed time inside active micro-bridge (ms) */
+  bridgeElapsedMs: number;
+  /** Duration of active micro-bridge (ms) */
+  bridgeDurationMs: number;
   /** Semantic VFX events emitted on the most recent step/command */
   lastVfxEvents: MascotVfxEvent[];
   /** Elapsed time in ms */

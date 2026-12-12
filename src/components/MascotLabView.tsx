@@ -49,6 +49,8 @@ import {
 } from '../data/mascotSets/catalog';
 import { isSupportedRasterFile } from '../utils/imageUploadOptimizer';
 import { BakedCatFrameSvg } from './BakedCatFrameSvg';
+import { PageBuilderLoaderDemo } from './PageBuilderLoaderDemo';
+import { PeekABooEdgeDemo } from './PeekABooEdgeDemo';
 import { RunningMascotStage } from './RunningMascotStage';
 
 const BakedClipInspector = lazy(() =>
@@ -221,6 +223,15 @@ export function MascotLabView({
         'cat-confused-meow',
         'cat-happy-happy',
         'cat-nya-dance',
+        'cat-page-builder',
+        'cat-page-builder-wrench',
+        'cat-page-builder-screwdriver',
+        'cat-page-builder-saw',
+        'cat-celebrate',
+        'cat-dizzy',
+        'cat-sleepy-yawn',
+        'cat-peek-a-boo',
+        'cat-proud-applause',
       ],
       // Batch 2: Full jump & landing pipeline
       [
@@ -832,7 +843,22 @@ export function MascotLabView({
         onTransitionSpeedMultiplierChange={setTransitionSpeedMultiplier}
       />
 
-      {/* SECTION 2: FILTERABLE ANIMATION LIBRARY (ALL 46 CLIPS ACROSS 8 FAMILIES) */}
+      {/* SECTION 1B: CONTEXTUAL INTERACTIVE DEMOS (PAGE-BUILDER LOADER & PEEK-A-BOO EDGE HINT) */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+        <PageBuilderLoaderDemo
+          loadedClips={allStageClips}
+          onEnsureClipIds={handleEnsureClipIds}
+          coatColor={coatColor}
+          hideShadow={hideShadow}
+        />
+        <PeekABooEdgeDemo
+          loadedClips={allStageClips}
+          onEnsureClipIds={handleEnsureClipIds}
+          coatColor={coatColor}
+        />
+      </div>
+
+      {/* SECTION 2: FILTERABLE ANIMATION LIBRARY */}
       <section aria-label="Animation clip library" className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div
