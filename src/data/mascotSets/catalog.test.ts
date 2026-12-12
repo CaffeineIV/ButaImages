@@ -191,8 +191,8 @@ test('lazy clip loaders hydrate core locomotion sets and all new CaffeineIV/myC4
   const expectedCounts = new Map([
     [crying.id, 30],
     [annoyed.id, 48],
-    [laughing.id, 60],
-    [confused.id, 60],
+    [laughing.id, 48],
+    [confused.id, 48],
     [happyHappy.id, 30],
     [nyaDance.id, 30],
   ]);

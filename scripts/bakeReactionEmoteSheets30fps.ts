@@ -258,8 +258,10 @@ function decodeCellTo240Canvas(
   crop: { x: number; y: number; width: number; height: number },
   canvasW = 240,
   canvasH = 180,
+  overrideFitScale?: number,
 ): { width: number; height: number; rgba: Uint8ClampedArray } {
-  const fit = Math.min((canvasW * 0.84) / crop.width, (canvasH * 0.86) / crop.height);
+  const fit =
+    overrideFitScale ?? Math.min((canvasW * 0.84) / crop.width, (canvasH * 0.86) / crop.height);
   const rw = Math.max(24, Math.round(crop.width * fit));
   const rh = Math.max(24, Math.round(crop.height * fit));
   const raw = execFileSync(
@@ -457,7 +459,10 @@ function bakeSheetGridCells(
     targetScaleH?: number;
     scaleMultiplier?: number;
     eraseFaceMarks?: boolean;
+    omitEar?: boolean;
     extractProp?: boolean;
+    uniformScale?: boolean;
+    preCleanRgba?: (rgba: Uint8ClampedArray, width: number, height: number) => void;
     stripTail?: (frameIdx: number) => StripRasterTailOptions | null;
   },
 ): { frames: BakedVectorFrame[]; width: number; height: number; bytes: number } {
@@ -466,6 +471,20 @@ function bakeSheetGridCells(
   const rowBands = detectSheetRowBands(imagePath, opts.rows);
   const colW = fullDims.width / opts.cols;
   const maxH = opts.targetScaleH ?? 98;
+  const maxBandH = Math.max(
+    ...rowBands.map((b) =>
+      Math.max(
+        24,
+        Math.round((b.y1 - b.y0) * (1 - (opts.topTrimRatio ?? 0) - (opts.bottomTrimRatio ?? 0))),
+      ),
+    ),
+  );
+  const maxWinW = opts.colWindows
+    ? Math.max(...opts.colWindows.map(([a, b]) => b - a))
+    : Math.round(colW * 0.94);
+  const uniformFit = opts.uniformScale
+    ? Math.min((240 * 0.84) / maxWinW, (180 * 0.86) / maxBandH)
+    : undefined;
 
   const frames: BakedVectorFrame[] = cellIndices.map((cellIdx, i) => {
     const r = Math.floor(cellIdx / opts.cols);
@@ -494,7 +513,12 @@ function bakeSheetGridCells(
       },
       240,
       180,
+      uniformFit,
     );
+
+    if (opts.preCleanRgba) {
+      opts.preCleanRgba(decoded.rgba, decoded.width, decoded.height);
+    }
 
     const cleanFace = opts.eraseFaceMarks
       ? eraseEnclosedFaceMarks(
@@ -514,7 +538,7 @@ function bakeSheetGridCells(
       frameNumber: i + 1,
       viewWidth: 240,
       viewHeight: 150,
-      smoothness: 0.85,
+      smoothness: 0.88,
       floorBaselineY: 136,
       referenceBaselineRatio: 0.85,
       scaleMultiplier: opts.scaleMultiplier ?? 0.96,
@@ -535,6 +559,7 @@ function bakeSheetGridCells(
       ink: cleanInk.length > 0 ? ringsToSvgPath(cleanInk, 0.22) : raw.ink,
       coat: cleanCoat.length > 0 ? ringsToSvgPath(cleanCoat, 0.22) : raw.coat,
       belly: cleanBelly.length > 0 ? ringsToSvgPath(cleanBelly, 0.22) : raw.belly,
+      ear: opts.omitEar ? undefined : raw.ear,
     };
 
     const ib = pathBBox(sanitized.ink);
@@ -1090,88 +1115,142 @@ function evalSmoothWindow(t: number, t0: number, t1: number, t2: number, t3: num
   return 1 - smoothstep01((t - t2) / (t3 - t2));
 }
 
+function wipeWarmAndGhostTailPixels(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  options?: { wipeGhostTailRight?: boolean },
+): void {
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const off = (y * width + x) * 4;
+      const r = rgba[off];
+      const g = rgba[off + 1];
+      const b = rgba[off + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+
+      // Remove warm chromatic raster props (?, gold sparkles, coral anger sparks) before potrace
+      const isWarmProp = r - b >= 20 && r >= 115 && lum >= 75;
+      // Remove periwinkle/lavender duplicate tail shadows behind right-side tail (from reference sheet)
+      const isGhostTail =
+        Boolean(options?.wipeGhostTailRight) &&
+        x > width * 0.54 &&
+        lum > 105 &&
+        lum < 226 &&
+        b - r >= 12;
+
+      if (isWarmProp || isGhostTail) {
+        rgba[off] = 255;
+        rgba[off + 1] = 255;
+        rgba[off + 2] = 255;
+      }
+    }
+  }
+}
+
+function makeAngerSparkProp(ax: number, ay: number, scale: number): string {
+  const d = 5.6 * scale;
+  const inner = 2.0 * scale;
+  const arm = 0.95 * scale;
+  const q1 = `M${r1(ax - d)} ${r1(ay - arm)} Q${r1(ax - arm)} ${r1(ay - arm)} ${r1(ax - arm)} ${r1(ay - d)} L${r1(ax - inner)} ${r1(ay - d)} Q${r1(ax - inner)} ${r1(ay - inner)} ${r1(ax - d)} ${r1(ay - inner)}Z`;
+  const q2 = `M${r1(ax + d)} ${r1(ay - arm)} Q${r1(ax + arm)} ${r1(ay - arm)} ${r1(ax + arm)} ${r1(ay - d)} L${r1(ax + inner)} ${r1(ay - d)} Q${r1(ax + inner)} ${r1(ay - inner)} ${r1(ax + d)} ${r1(ay - inner)}Z`;
+  const q3 = `M${r1(ax - d)} ${r1(ay + arm)} Q${r1(ax - arm)} ${r1(ay + arm)} ${r1(ax - arm)} ${r1(ay + d)} L${r1(ax - inner)} ${r1(ay + d)} Q${r1(ax - inner)} ${r1(ay + inner)} ${r1(ax - d)} ${r1(ay + inner)}Z`;
+  const q4 = `M${r1(ax + d)} ${r1(ay + arm)} Q${r1(ax + arm)} ${r1(ay + arm)} ${r1(ax + arm)} ${r1(ay + d)} L${r1(ax + inner)} ${r1(ay + d)} Q${r1(ax + inner)} ${r1(ay + inner)} ${r1(ax + d)} ${r1(ay + inner)}Z`;
+  return `${q1} ${q2} ${q3} ${q4}`;
+}
+
+function makeQuestionMarkProp(qx: number, qy: number, scale: number): string {
+  const s = scale;
+  const hook = `M${r1(qx - 3.6 * s)} ${r1(qy - 1.5 * s)} C${r1(qx - 3.6 * s)} ${r1(qy - 5.6 * s)} ${r1(qx + 4.4 * s)} ${r1(qy - 5.8 * s)} ${r1(qx + 4.4 * s)} ${r1(qy - 1.4 * s)} C${r1(qx + 4.4 * s)} ${r1(qy + 1.4 * s)} ${r1(qx + 1.2 * s)} ${r1(qy + 2.2 * s)} ${r1(qx + 1.2 * s)} ${r1(qy + 4.6 * s)} L${r1(qx - 1.1 * s)} ${r1(qy + 4.6 * s)} C${r1(qx - 1.1 * s)} ${r1(qy + 1.2 * s)} ${r1(qx + 1.8 * s)} ${r1(qy + 0.3 * s)} ${r1(qx + 1.8 * s)} ${r1(qy - 1.4 * s)} C${r1(qx + 1.8 * s)} ${r1(qy - 3.3 * s)} ${r1(qx - 1.2 * s)} ${r1(qy - 3.2 * s)} ${r1(qx - 1.2 * s)} ${r1(qy - 1.3 * s)}Z`;
+  const dr = 1.65 * s;
+  const cyDot = qy + 8.3 * s;
+  const k = dr * 0.552;
+  const dot = `M${r1(qx)} ${r1(cyDot - dr)} C${r1(qx + k)} ${r1(cyDot - dr)} ${r1(qx + dr)} ${r1(cyDot - k)} ${r1(qx + dr)} ${r1(cyDot)} C${r1(qx + dr)} ${r1(cyDot + k)} ${r1(qx + k)} ${r1(cyDot + dr)} ${r1(qx)} ${r1(cyDot + dr)} C${r1(qx - k)} ${r1(cyDot + dr)} ${r1(qx - dr)} ${r1(cyDot + k)} ${r1(qx - dr)} ${r1(cyDot)} C${r1(qx - dr)} ${r1(cyDot - k)} ${r1(qx - k)} ${r1(cyDot - dr)} ${r1(qx)} ${r1(cyDot - dr)}Z`;
+  return `${hook} ${dot}`;
+}
+
 // ---------------------------------------------------------------------------
-// 2. Annoyed (annoyed.json — 48f @ 30fps / 1.60s loop, airplane ears + huffs)
+// 2. Annoyed (annoyed.json — 48f @ 30fps, Nanobanana 3 airplane-ear puff + tap)
 // ---------------------------------------------------------------------------
 function rebuildAnnoyed(): BakedAnimationClip {
-  const N = 48; // 1.60s at 30fps -> calm, punchy, readable 6x8 sheet
-  const frames: BakedVectorFrame[] = Array.from({ length: N }, (_, i) => {
-    const t = i / N;
-    const phase = t * Math.PI * 2;
-    // C1-smooth periodic envelope: rises smoothly into grumpy crouch, delivers 2 measured elastic huffs, returns to 0
-    const grumpyEnv = evalSmoothWindow(t, 0.0, 0.16, 0.82, 1.0);
-    // Double-huff spring pulse centered around t=0.32 and t=0.64 (zero at loop endpoints!)
-    const huff1 = grumpyEnv * Math.exp(-Math.pow((t - 0.32) / 0.095, 2));
-    const huff2 = grumpyEnv * Math.exp(-Math.pow((t - 0.64) / 0.095, 2));
-    const huff = huff1 + huff2;
+  const sheetPath = path.join(IMG_DIR, 'annoyed_grumpy_v2_sheet_1797019389178.jpg');
+  // 5x8 = 40 cells: neutral sit -> smooth ramp down (31..28) -> airplane-ear grumpy loaf (14..6) -> grumpy paw taps (15..27) -> smooth stand-up (28..39 -> 0)
+  // Skip cell 21 (faint chest smudge) and abrupt cells 2..5 for buttery continuous motion.
+  const order = [
+    0, 31, 30, 29, 28, 27, 14, 13, 12, 11, 10, 9,
+    8, 7, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    16, 17, 18, 19, 20, 22, 23, 22, 20, 22, 23, 24,
+    25, 26, 27, 28, 29, 30, 31, 33, 35, 37, 39, 0,
+  ];
 
-    // Ears fold flat sideways ("airplane ears") while annoyed, flicking sharply at each huff
-    const backEarDeg = -40 * grumpyEnv - 6 * huff;
-    const frontEarDeg = 38 * grumpyEnv + 6 * huff;
-
-    // Grumpy puffed loaf squat + forward glare lean + measured elastic recoil
-    const sx = 1 + 0.105 * grumpyEnv + 0.05 * huff;
-    const sy = 1 - 0.115 * grumpyEnv + 0.042 * huff;
-    const spineLeanDeg = 5.5 * grumpyEnv + 2.5 * huff;
-    const headTiltDeg = 3.0 * grumpyEnv;
-
-    // Front paw sits cleanly in front of chest and lifts/thumps impatiently without pinching chest bib
-    const pawBump = Math.exp(-Math.pow((t - 0.48) / 0.09, 2));
-    const pawTipY = 130.5 - pawBump * 10.0;
-
-    // Comic 4-arm coral-red anger spark popping at upper-right temple
-    const sparkScale = 0.72 * grumpyEnv + 0.44 * huff;
-    let prop: string | undefined;
-    if (sparkScale > 0.12) {
-      const ax = 152 + huff * 1.5;
-      const ay = 34 - huff * 2.5;
-      const d = 5.6 * sparkScale;
-      const inner = 2.1 * sparkScale;
-      const arm = 1.0 * sparkScale;
-      const q1 = `M${r1(ax - d)} ${r1(ay - arm)} Q${r1(ax - arm)} ${r1(ay - arm)} ${r1(ax - arm)} ${r1(ay - d)} L${r1(ax - inner)} ${r1(ay - d)} Q${r1(ax - inner)} ${r1(ay - inner)} ${r1(ax - d)} ${r1(ay - inner)}Z`;
-      const q2 = `M${r1(ax + d)} ${r1(ay - arm)} Q${r1(ax + arm)} ${r1(ay - arm)} ${r1(ax + arm)} ${r1(ay - d)} L${r1(ax + inner)} ${r1(ay - d)} Q${r1(ax + inner)} ${r1(ay - inner)} ${r1(ax + d)} ${r1(ay - inner)}Z`;
-      const q3 = `M${r1(ax - d)} ${r1(ay + arm)} Q${r1(ax - arm)} ${r1(ay + arm)} ${r1(ax - arm)} ${r1(ay + d)} L${r1(ax - inner)} ${r1(ay + d)} Q${r1(ax - inner)} ${r1(ay + inner)} ${r1(ax - d)} ${r1(ay + inner)}Z`;
-      const q4 = `M${r1(ax + d)} ${r1(ay + arm)} Q${r1(ax + arm)} ${r1(ay + arm)} ${r1(ax + arm)} ${r1(ay + d)} L${r1(ax + inner)} ${r1(ay + d)} Q${r1(ax + inner)} ${r1(ay + inner)} ${r1(ax + d)} ${r1(ay + inner)}Z`;
-      prop = `${q1} ${q2} ${q3} ${q4}`;
-    }
-
-    return buildArticulatedLoaderRigFrame(i + 1, {
-      sx,
-      sy,
-      shiftX: -2 * grumpyEnv,
-      spineLeanDeg,
-      headTiltDeg,
-      backEarDeg,
-      frontEarDeg,
-      snoutDy: 2.5 * grumpyEnv,
-      snoutDx: 0.6 * grumpyEnv,
-      liftedPaw: {
-        shoulder: { x: 141, y: 118 },
-        tip: { x: 150.5, y: pawTipY },
-        rStart: 4.5,
-        rEnd: 4.8,
+  const baked = bakeSheetGridCells(sheetPath, order, {
+    rows: 5,
+    cols: 8,
+    colWindows: [
+      [21, 175],
+      [193, 347],
+      [365, 519],
+      [536, 691],
+      [707, 862],
+      [879, 1034],
+      [1052, 1207],
+      [1225, 1375],
+    ],
+    eraseFaceMarks: false,
+    omitEar: true,
+    extractProp: false,
+    uniformScale: true,
+    scaleMultiplier: 1.0,
+    targetScaleH: 112,
+    preCleanRgba: (rgba, w, h) => wipeWarmAndGhostTailPixels(rgba, w, h),
+    stripTail: () => ({
+      openRadiusPx: 8.6,
+      inkRimPx: 2.3,
+      inTailZone: (x, y, b) => {
+        const w = b.maxX - b.minX;
+        const h = b.maxY - b.minY;
+        return x > b.minX + w * 0.72 && y > b.minY + h * 0.12;
       },
-      tailConfig: {
-        root: { x: 92, y: 122 },
-        side: -1,
-        length: 58,
-        inkRadiusBase: 5.4,
-        inkRadiusTip: 4.5,
-        inkBorder: 1.5,
-        baseAngleDeg: -18 - 8 * grumpyEnv,
-        midCurlDeg: 64,
-        tipCurlDeg: 58,
-        waveAmpBaseDeg: 10,
-        waveAmpMidDeg: 20,
-        waveAmpTipDeg: 30,
+    }),
+  });
+
+  const N = order.length;
+  const frames = finalizeSheetFramesWithTail(baked.frames, {
+    anchorX: 114,
+    shRx: 42,
+    keepOrigProp: false,
+    tailConfig: (hipRightX, i) => {
+      const t = i / N;
+      const angryEnv = evalSmoothWindow(t, 0.04, 0.16, 0.78, 0.94);
+      const flick = Math.sin(t * Math.PI * 6) * angryEnv;
+      return {
+        root: { x: hipRightX, y: 124 },
+        side: 1,
+        length: 56,
+        inkRadiusBase: 5.3,
+        inkRadiusTip: 4.4,
+        inkBorder: 1.9,
+        baseAngleDeg: -16 - 8 * angryEnv + flick * 4,
+        midCurlDeg: 58,
+        tipCurlDeg: 52,
+        waveAmpBaseDeg: 7 + 4 * angryEnv,
+        waveAmpMidDeg: 15 + 7 * angryEnv,
+        waveAmpTipDeg: 24 + 8 * angryEnv,
         phaseLagRad: 2.2,
         maxY: 134.5,
         minY: 36,
-      },
-      tailPhaseRad: phase,
-      prop,
-      showInnerEars: false,
-    });
+      };
+    },
+    extraProp: (f, i) => {
+      const t = i / N;
+      const sparkEnv = evalSmoothWindow(t, 0.22, 0.34, 0.70, 0.84);
+      if (sparkEnv <= 0.12) return undefined;
+      const ib = pathBBox(f.ink);
+      const ax = (ib?.cx ?? 120) + 28;
+      const ay = Math.max(16, (ib?.minY ?? 48) - 8);
+      const pulse = 0.78 + 0.38 * sparkEnv + 0.18 * Math.sin(t * Math.PI * 8) * sparkEnv;
+      return makeAngerSparkProp(ax, ay, pulse);
+    },
   });
 
   const clip: BakedAnimationClip = {
@@ -1179,7 +1258,7 @@ function rebuildAnnoyed(): BakedAnimationClip {
     setId: 'eyeless-cat-reactions',
     name: 'Annoyed Grumpy Puff',
     role: 'loop',
-    subtitle: '48f @ 30fps grumpy airplane-ear crouch & elastic double huff with coral anger spark',
+    subtitle: '48f @ 30fps Nanobanana 3 airplane-ear grumpy loaf crouch, rounded paw thumps & anger spark',
     fps: 30,
     viewBox: '0 0 240 150',
     viewWidth: 240,
@@ -1187,13 +1266,17 @@ function rebuildAnnoyed(): BakedAnimationClip {
     canonicalFacing: 'right',
     moveSpeedPx: 0,
     loopRange: [0, 47],
+    poseHolds: [
+      { startIndex: 3, endIndex: 13, rateMul: 0.68, label: 'Grumpy Loaf Hold' },
+      { startIndex: 18, endIndex: 32, rateMul: 0.72, label: 'Impatient Paw Taps' },
+    ],
     palette: { ...DEFAULT_EYELESS_CAT_PALETTE, prop: '#E05245' },
     sourceInfo: {
-      originalWidth: 240,
-      originalHeight: 150,
-      originalBytes: 124000,
-      gridRows: 8,
-      gridCols: 6,
+      originalWidth: baked.width,
+      originalHeight: baked.height,
+      originalBytes: baked.bytes,
+      gridRows: 5,
+      gridCols: 8,
     },
     frames,
   };
@@ -1203,80 +1286,86 @@ function rebuildAnnoyed(): BakedAnimationClip {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Laughing Hard (laughing.json — 60f @ 30fps / 2.00s loop, belly chuckles!)
+// 3. Laughing Hard (laughing.json — 48f @ 30fps, Nanobanana 3 belly chuckles!)
 // ---------------------------------------------------------------------------
 function rebuildLaughing(): BakedAnimationClip {
-  const N = 60; // 2.00s at 30fps -> smooth unhurried 6x10 sprite sheet
-  const frames: BakedVectorFrame[] = Array.from({ length: N }, (_, i) => {
-    const t = i / N;
-    const phase = t * Math.PI * 2;
-    // C1-smooth entry & exit envelope: throws head cheerfully back and settles cleanly back to Frame 0
-    const laughEnv = evalSmoothWindow(t, 0.0, 0.16, 0.82, 1.0);
-    // 3 warm rhythmic belly-laugh chuckles across the 2.00s cycle (~1.5Hz, smooth & bouncy)
-    const chuckleRaw = 0.5 - 0.5 * Math.cos(phase * 3);
-    const chuckle = laughEnv * chuckleRaw;
+  const sheetPath = path.join(IMG_DIR, 'laughing_hard_v2_sheet_1797019390228.jpg');
+  // 4x7 = 28 cells: anticipation lean -> plush paws tucked over chest -> double joyful belly-laugh rock -> return upright
+  const order = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+    12, 13, 14, 15, 16, 17, 18, 19, 20, 19, 18, 17,
+    16, 15, 14, 13, 12, 11, 12, 13, 14, 15, 16, 17,
+    18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 27, 0,
+  ];
 
-    // Head rocks merrily backward & up; body stretches/squashes elastically with each chuckle
-    const spineLeanDeg = -10.5 * laughEnv - 4.8 * chuckle;
-    const headTiltDeg = -9.5 * laughEnv - 5.2 * chuckle;
-    const sy = 1 - 0.055 * laughEnv + 0.105 * chuckle;
-    const sx = 1 + 0.05 * laughEnv - 0.065 * chuckle;
-
-    // Ears pull back joyfully and bounce slightly behind the head motion
-    const backEarDeg = -16 * laughEnv - 7 * chuckle;
-    const frontEarDeg = -12 * laughEnv - 6 * chuckle;
-
-    // Front paw rises happily forward & pumps merrily up and down on every chuckle!
-    const pawLift = laughEnv;
-    const pawTipX = 144 + 8.5 * pawLift;
-    const pawTipY = 128 - 34 * pawLift - 13 * chuckle;
-
-    // Two amber joy sparkles floating & twinkling smoothly above head
-    const s1 = 4.4 * laughEnv + 1.9 * chuckle;
-    const s2 = 3.6 * laughEnv + 1.7 * (laughEnv - chuckle);
-    const prop =
-      laughEnv > 0.1
-        ? `${makeSparkleProp(92 - chuckle * 2, 24 - laughEnv * 3, s1)} ${makeSparkleProp(152 + chuckle * 2, 22 - laughEnv * 2, s2)}`
-        : undefined;
-
-    return buildArticulatedLoaderRigFrame(i + 1, {
-      sx,
-      sy,
-      shiftX: -2 * laughEnv,
-      liftY: 4.2 * chuckle,
-      spineLeanDeg,
-      headTiltDeg,
-      backEarDeg,
-      frontEarDeg,
-      snoutDy: -2.4 * laughEnv - 1.2 * chuckle,
-      bellyLiftY: -2.0 * chuckle,
-      liftedPaw: {
-        shoulder: { x: 134, y: 100 - 6 * laughEnv },
-        tip: { x: pawTipX, y: pawTipY },
-        rStart: 4.8,
-        rEnd: 5.1,
+  const baked = bakeSheetGridCells(sheetPath, order, {
+    rows: 4,
+    cols: 7,
+    colWindows: [
+      [15, 194],
+      [213, 391],
+      [408, 589],
+      [605, 785],
+      [802, 981],
+      [999, 1178],
+      [1194, 1372],
+    ],
+    eraseFaceMarks: false,
+    omitEar: true,
+    extractProp: false,
+    uniformScale: true,
+    scaleMultiplier: 0.96,
+    targetScaleH: 112,
+    preCleanRgba: (rgba, w, h) =>
+      wipeWarmAndGhostTailPixels(rgba, w, h, { wipeGhostTailRight: true }),
+    stripTail: () => ({
+      openRadiusPx: 8.8,
+      inkRimPx: 2.3,
+      inTailZone: (x, y, b) => {
+        const w = b.maxX - b.minX;
+        const h = b.maxY - b.minY;
+        return x > b.minX + w * 0.69 && y > b.minY + h * 0.14;
       },
-      tailConfig: {
-        root: { x: 92, y: 121 },
-        side: -1,
-        length: 60,
-        inkRadiusBase: 5.5,
+    }),
+  });
+
+  const N = order.length;
+  const frames = finalizeSheetFramesWithTail(baked.frames, {
+    anchorX: 114,
+    shRx: 41,
+    keepOrigProp: false,
+    tailConfig: (hipRightX, i) => {
+      const t = i / N;
+      const laughEnv = evalSmoothWindow(t, 0.08, 0.22, 0.78, 0.94);
+      return {
+        root: { x: hipRightX - 2.0, y: 123 },
+        side: 1,
+        length: 56,
+        inkRadiusBase: 5.4,
         inkRadiusTip: 4.5,
-        inkBorder: 1.5,
-        baseAngleDeg: -6 + 10 * laughEnv,
-        midCurlDeg: 68,
-        tipCurlDeg: 66,
-        waveAmpBaseDeg: 10,
-        waveAmpMidDeg: 22,
-        waveAmpTipDeg: 32,
-        phaseLagRad: 2.35,
+        inkBorder: 1.9,
+        baseAngleDeg: -16 + 6 * laughEnv,
+        midCurlDeg: 52,
+        tipCurlDeg: 54,
+        waveAmpBaseDeg: 7 + 3 * laughEnv,
+        waveAmpMidDeg: 15 + 5 * laughEnv,
+        waveAmpTipDeg: 24 + 5 * laughEnv,
+        phaseLagRad: 2.25,
         maxY: 134.5,
-        minY: 28,
-      },
-      tailPhaseRad: phase,
-      prop,
-      showInnerEars: false,
-    });
+        minY: 26,
+      };
+    },
+    extraProp: (f, i) => {
+      const t = i / N;
+      const joyEnv = evalSmoothWindow(t, 0.14, 0.26, 0.76, 0.90);
+      if (joyEnv <= 0.12) return undefined;
+      const ib = pathBBox(f.ink);
+      const minY = Math.max(18, (ib?.minY ?? 40) - 6);
+      const cx = ib?.cx ?? 120;
+      const pulseA = 4.0 * joyEnv + 1.8 * (0.5 + 0.5 * Math.sin(t * Math.PI * 6)) * joyEnv;
+      const pulseB = 3.2 * joyEnv + 1.6 * (0.5 - 0.5 * Math.sin(t * Math.PI * 6)) * joyEnv;
+      return `${makeSparkleProp(cx - 28, minY + 4, pulseA)} ${makeSparkleProp(cx + 28, minY, pulseB)}`;
+    },
   });
 
   const clip: BakedAnimationClip = {
@@ -1284,21 +1373,25 @@ function rebuildLaughing(): BakedAnimationClip {
     setId: 'eyeless-cat-reactions',
     name: 'Laughing Hard',
     role: 'loop',
-    subtitle: '60f @ 30fps smooth rocking belly-laugh chuckles & playful paw bobs with joy sparks',
+    subtitle: '48f @ 30fps Nanobanana 3 plush chest-paw belly laugh & rocking chuckles with joy sparks',
     fps: 30,
     viewBox: '0 0 240 150',
     viewWidth: 240,
     viewHeight: 150,
     canonicalFacing: 'right',
     moveSpeedPx: 0,
-    loopRange: [0, 59],
+    loopRange: [0, 47],
+    poseHolds: [
+      { startIndex: 10, endIndex: 28, rateMul: 0.68, label: 'Belly Laugh Chuckles' },
+      { startIndex: 31, endIndex: 39, rateMul: 0.75, label: 'Encore Chuckle' },
+    ],
     palette: { ...DEFAULT_EYELESS_CAT_PALETTE, prop: '#F59E0B' },
     sourceInfo: {
-      originalWidth: 240,
-      originalHeight: 150,
-      originalBytes: 148000,
-      gridRows: 10,
-      gridCols: 6,
+      originalWidth: baked.width,
+      originalHeight: baked.height,
+      originalBytes: baked.bytes,
+      gridRows: 4,
+      gridCols: 7,
     },
     frames,
   };
@@ -1308,85 +1401,86 @@ function rebuildLaughing(): BakedAnimationClip {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Confused Meow (confusedMeow.json — 60f @ 30fps / 2.00s loop, head tilts)
+// 4. Confused Meow (confusedMeow.json — 48f @ 30fps, Nanobanana 3 L/R tilts)
 // ---------------------------------------------------------------------------
 function rebuildConfusedMeow(): BakedAnimationClip {
-  const N = 60; // 2.00s at 30fps -> unhurried curious left tilt hold, meow beat, right tilt hold, smooth loop
-  const frames: BakedVectorFrame[] = Array.from({ length: N }, (_, i) => {
-    const t = i / N;
-    const phase = t * Math.PI * 2;
+  const sheetPath = path.join(IMG_DIR, 'confused_meow_v2_sheet_1797019385753.jpg');
+  // 4x8 = 32 cells: neutral sit -> curious left head tilt + plush rounded cheek paw -> upright -> right tilt -> neutral
+  const order = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+    12, 13, 14, 15, 14, 13, 12, 11, 10, 11, 12, 13,
+    14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+    26, 27, 26, 25, 26, 27, 28, 29, 30, 31, 31, 0,
+  ];
 
-    // Two distinct unhurried curious holds: left tilt (0.04..0.48) then right tilt (0.50..0.94)
-    const leftHold = evalSmoothWindow(t, 0.04, 0.17, 0.36, 0.49);
-    const rightHold = evalSmoothWindow(t, 0.51, 0.63, 0.80, 0.94);
-
-    // Subtle inquisitive "meow?" micro-stretch during peak of left & right curious holds
-    const meowLeft = Math.exp(-Math.pow((t - 0.27) / 0.075, 2));
-    const meowRight = Math.exp(-Math.pow((t - 0.72) / 0.075, 2));
-    const meowBob = meowLeft + meowRight;
-
-    const headTiltDeg = -18.5 * leftHold + 16.5 * rightHold - 1.8 * meowLeft + 1.8 * meowRight;
-    const spineLeanDeg = -5.2 * leftHold + 4.8 * rightHold;
-
-    // Asymmetric curious ear cocks
-    const backEarDeg = 14 * leftHold - 18 * rightHold;
-    const frontEarDeg = 18 * leftHold - 12 * rightHold;
-
-    // Soft upright chin/cheek paw gesture during curious left tilt, settling cleanly back down
-    const pawEnv = evalSmoothWindow(t, 0.06, 0.20, 0.38, 0.50);
-    const pawTipX = 143 + 5 * pawEnv;
-    const pawTipY = 130 - 48 * pawEnv - 2.5 * meowLeft;
-
-    // Crisp pure-Bezier terracotta "?" mark blooming and gently bobbing above head (zero A arc flags!)
-    const qVis = Math.max(leftHold, rightHold * 0.92);
-    let prop: string | undefined;
-    if (qVis > 0.15) {
-      const qx = 158 - 5 * leftHold + 6 * rightHold;
-      const qy = 26 - 2 * qVis + Math.sin(phase * 2) * 1.6;
-      const s = 0.8 + 0.28 * qVis;
-      const hook = `M${r1(qx - 3.6 * s)} ${r1(qy - 1.5 * s)} C${r1(qx - 3.6 * s)} ${r1(qy - 5.6 * s)} ${r1(qx + 4.4 * s)} ${r1(qy - 5.8 * s)} ${r1(qx + 4.4 * s)} ${r1(qy - 1.4 * s)} C${r1(qx + 4.4 * s)} ${r1(qy + 1.4 * s)} ${r1(qx + 1.2 * s)} ${r1(qy + 2.2 * s)} ${r1(qx + 1.2 * s)} ${r1(qy + 4.6 * s)} L${r1(qx - 1.1 * s)} ${r1(qy + 4.6 * s)} C${r1(qx - 1.1 * s)} ${r1(qy + 1.2 * s)} ${r1(qx + 1.8 * s)} ${r1(qy + 0.3 * s)} ${r1(qx + 1.8 * s)} ${r1(qy - 1.4 * s)} C${r1(qx + 1.8 * s)} ${r1(qy - 3.3 * s)} ${r1(qx - 1.2 * s)} ${r1(qy - 3.2 * s)} ${r1(qx - 1.2 * s)} ${r1(qy - 1.3 * s)}Z`;
-      const dr = 1.65 * s;
-      const cyDot = qy + 8.3 * s;
-      const k = dr * 0.552;
-      const dot = `M${r1(qx)} ${r1(cyDot - dr)} C${r1(qx + k)} ${r1(cyDot - dr)} ${r1(qx + dr)} ${r1(cyDot - k)} ${r1(qx + dr)} ${r1(cyDot)} C${r1(qx + dr)} ${r1(cyDot + k)} ${r1(qx + k)} ${r1(cyDot + dr)} ${r1(qx)} ${r1(cyDot + dr)} C${r1(qx - k)} ${r1(cyDot + dr)} ${r1(qx - dr)} ${r1(cyDot + k)} ${r1(qx - dr)} ${r1(cyDot)} C${r1(qx - dr)} ${r1(cyDot - k)} ${r1(qx - k)} ${r1(cyDot - dr)} ${r1(qx)} ${r1(cyDot - dr)}Z`;
-      prop = `${hook} ${dot}`;
-    }
-
-    return buildArticulatedLoaderRigFrame(i + 1, {
-      sx: 1 - 0.025 * meowBob,
-      sy: 1 + 0.035 * meowBob,
-      spineLeanDeg,
-      headTiltDeg,
-      backEarDeg,
-      frontEarDeg,
-      snoutDy: -1.4 * meowBob,
-      liftedPaw: {
-        shoulder: { x: 134, y: 98 },
-        tip: { x: pawTipX, y: pawTipY },
-        rStart: 4.8,
-        rEnd: 5.0,
+  const baked = bakeSheetGridCells(sheetPath, order, {
+    rows: 4,
+    cols: 8,
+    colWindows: [
+      [21, 186],
+      [189, 354],
+      [360, 524],
+      [531, 694],
+      [701, 865],
+      [871, 1035],
+      [1041, 1204],
+      [1209, 1373],
+    ],
+    eraseFaceMarks: false,
+    omitEar: true,
+    extractProp: false,
+    uniformScale: true,
+    scaleMultiplier: 0.96,
+    targetScaleH: 112,
+    preCleanRgba: (rgba, w, h) => wipeWarmAndGhostTailPixels(rgba, w, h),
+    stripTail: () => ({
+      openRadiusPx: 10.6,
+      inkRimPx: 2.3,
+      inTailZone: (x, y, b) => {
+        const w = b.maxX - b.minX;
+        const h = b.maxY - b.minY;
+        return x > b.minX + w * 0.64 && y > b.minY + h * 0.24;
       },
-      tailConfig: {
-        root: { x: 92, y: 122 },
-        side: -1,
-        length: 58,
-        inkRadiusBase: 5.4,
-        inkRadiusTip: 4.5,
-        inkBorder: 1.5,
-        baseAngleDeg: -10,
-        midCurlDeg: 64,
-        tipCurlDeg: 68,
+    }),
+  });
+
+  const N = order.length;
+  const frames = finalizeSheetFramesWithTail(baked.frames, {
+    anchorX: 114,
+    shRx: 40,
+    keepOrigProp: false,
+    tailConfig: (hipRightX, i) => {
+      const t = i / N;
+      return {
+        root: { x: hipRightX - 2.0, y: 123 },
+        side: 1,
+        length: 56,
+        inkRadiusBase: 5.3,
+        inkRadiusTip: 4.4,
+        inkBorder: 1.9,
+        baseAngleDeg: -16,
+        midCurlDeg: 54,
+        tipCurlDeg: 56,
         waveAmpBaseDeg: 5,
-        waveAmpMidDeg: 14,
-        waveAmpTipDeg: 22,
+        waveAmpMidDeg: 13,
+        waveAmpTipDeg: 21,
         phaseLagRad: 2.3,
         maxY: 134.5,
         minY: 30,
-      },
-      tailPhaseRad: phase,
-      prop,
-      showInnerEars: false,
-    });
+      };
+    },
+    extraProp: (f, i) => {
+      const t = i / N;
+      // Smoothly bloom ? on left curious tilt (0.04..0.54) and softer curious ? on right tilt (0.60..0.90)
+      const qLeft = evalSmoothWindow(t, 0.04, 0.14, 0.44, 0.55);
+      const qRight = evalSmoothWindow(t, 0.60, 0.70, 0.82, 0.91) * 0.88;
+      const qVis = Math.max(qLeft, qRight);
+      if (qVis <= 0.14) return undefined;
+      const ib = pathBBox(f.ink);
+      const qx = (ib?.cx ?? 120) + (qLeft >= qRight ? 26 : 30);
+      const qy = Math.max(16, (ib?.minY ?? 40) - 6 + Math.sin(t * Math.PI * 4) * 1.5);
+      return makeQuestionMarkProp(qx, qy, 0.76 + 0.28 * qVis);
+    },
   });
 
   const clip: BakedAnimationClip = {
@@ -1394,21 +1488,25 @@ function rebuildConfusedMeow(): BakedAnimationClip {
     setId: 'eyeless-cat-reactions',
     name: 'Confused Meow',
     role: 'loop',
-    subtitle: '60f @ 30fps smooth curious left-right head tilts, asymmetric ear cocks & chin paw with ?',
+    subtitle: '48f @ 30fps Nanobanana 3 full-body curious left-right head tilts, soft rounded cheek paw & ?',
     fps: 30,
     viewBox: '0 0 240 150',
     viewWidth: 240,
     viewHeight: 150,
     canonicalFacing: 'right',
     moveSpeedPx: 0,
-    loopRange: [0, 59],
+    loopRange: [0, 47],
+    poseHolds: [
+      { startIndex: 7, endIndex: 23, rateMul: 0.65, label: 'Curious Left Tilt' },
+      { startIndex: 31, endIndex: 42, rateMul: 0.68, label: 'Curious Right Tilt' },
+    ],
     palette: { ...DEFAULT_EYELESS_CAT_PALETTE, prop: '#C8704B' },
     sourceInfo: {
-      originalWidth: 240,
-      originalHeight: 150,
-      originalBytes: 146000,
-      gridRows: 10,
-      gridCols: 6,
+      originalWidth: baked.width,
+      originalHeight: baked.height,
+      originalBytes: baked.bytes,
+      gridRows: 4,
+      gridCols: 8,
     },
     frames,
   };
@@ -1794,12 +1892,18 @@ function upsertHeroManifest(
 }
 
 function main() {
-  const crying = rebuildCrying();
+  const crying = JSON.parse(
+    fs.readFileSync(path.join(SETS_DIR, 'crying.json'), 'utf8'),
+  ) as BakedAnimationClip;
   const annoyed = rebuildAnnoyed();
   const laughing = rebuildLaughing();
   const confused = rebuildConfusedMeow();
-  const happyHappy = rebuildHappyHappy();
-  const nyaDance = rebuildNyaDance();
+  const happyHappy = JSON.parse(
+    fs.readFileSync(path.join(SETS_DIR, 'happyHappy.json'), 'utf8'),
+  ) as BakedAnimationClip;
+  const nyaDance = JSON.parse(
+    fs.readFileSync(path.join(SETS_DIR, 'nyaDance.json'), 'utf8'),
+  ) as BakedAnimationClip;
 
   upsertHeroManifest([
     { clip: crying, family: 'idle', slot: 'crying', fileName: 'crying.json', heroIdx: 12 },

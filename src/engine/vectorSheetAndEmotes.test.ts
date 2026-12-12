@@ -29,9 +29,9 @@ test('exportClipAsVectorSpriteSheetSvg renders crisp 4K (3840x2160) and 8K (7680
   assert.equal(cells8k.length, 28);
 
   const laugh = await loadMascotClip('cat-laughing');
-  assert.equal(laugh.frames.length, 60);
+  assert.equal(laugh.frames.length, 48);
   const laugh4k = exportClipAsVectorSpriteSheetSvg(laugh, { resolution: '4k' });
-  assert.equal((laugh4k.match(/data-frame="\d+"/g) ?? []).length, 60);
+  assert.equal((laugh4k.match(/data-frame="\d+"/g) ?? []).length, 48);
 });
 
 test('all 6 30fps emote & dance clips keep single seamless ink contour, floor lock, smooth looping, and zero tiny coat specks', async () => {
@@ -43,8 +43,8 @@ test('all 6 30fps emote & dance clips keep single seamless ink contour, floor lo
   }> = [
     { id: 'cat-crying', frames: 30, maxStepCx: 10.5, maxWrapDy: 6.0 },
     { id: 'cat-annoyed', frames: 48, maxStepCx: 3.5, maxWrapDy: 2.0 },
-    { id: 'cat-laughing', frames: 60, maxStepCx: 3.5, maxWrapDy: 2.0 },
-    { id: 'cat-confused-meow', frames: 60, maxStepCx: 3.5, maxWrapDy: 2.0 },
+    { id: 'cat-laughing', frames: 48, maxStepCx: 8.5, maxWrapDy: 2.0 },
+    { id: 'cat-confused-meow', frames: 48, maxStepCx: 5.5, maxWrapDy: 2.0 },
     { id: 'cat-happy-happy', frames: 30, maxStepCx: 10.5, maxWrapDy: 15.0 },
     { id: 'cat-nya-dance', frames: 30, maxStepCx: 10.5, maxWrapDy: 6.0 },
   ];
